@@ -31,7 +31,7 @@ export function useOpenPdf({ editable = false, onOpen }: Options = {}) {
   const generation = useRef(0);
 
   function release() {
-    pdfRef.current?.destroy();
+    pdfRef.current?.loadingTask.destroy();
     pdfRef.current = null;
   }
 
@@ -67,7 +67,7 @@ export function useOpenPdf({ editable = false, onOpen }: Options = {}) {
       if (!isCurrent()) return;
       const pdf = await loadPdf(bytes, { editable });
       if (!isCurrent()) {
-        pdf.destroy();
+        pdf.loadingTask.destroy();
         return;
       }
       pdfRef.current = pdf;

@@ -21,7 +21,7 @@ function deferred<T>() {
 }
 
 function fakeDoc(numPages: number) {
-  return { numPages, destroy: vi.fn() };
+  return { numPages, loadingTask: { destroy: vi.fn() } };
 }
 
 function pdfFile(name: string): File {
@@ -58,7 +58,7 @@ describe('SplitTool document lifecycle', () => {
     unmount();
     await act(async () => load.resolve(doc));
 
-    expect(doc.destroy).toHaveBeenCalledTimes(1);
+    expect(doc.loadingTask.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('adopts the latest of two overlapping loads and releases the stale one', async () => {
@@ -78,11 +78,11 @@ describe('SplitTool document lifecycle', () => {
     await screen.findByText('b.pdf');
 
     await act(async () => a.resolve(docA));
-    expect(docA.destroy).toHaveBeenCalledTimes(1);
-    expect(docB.destroy).not.toHaveBeenCalled();
+    expect(docA.loadingTask.destroy).toHaveBeenCalledTimes(1);
+    expect(docB.loadingTask.destroy).not.toHaveBeenCalled();
     expect(screen.getByText('b.pdf')).toBeInTheDocument();
 
     unmount();
-    expect(docB.destroy).toHaveBeenCalledTimes(1);
+    expect(docB.loadingTask.destroy).toHaveBeenCalledTimes(1);
   });
 });

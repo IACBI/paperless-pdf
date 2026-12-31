@@ -160,15 +160,17 @@ function japanesePdf(): Buffer {
   return buildPdf(objects);
 }
 
-test('offline: a first visit is enough for rendering, Asian text and OCR', async ({
-  page,
-  context,
-}) => {
+/** Visits the app once, lets the service worker fill its cache, then cuts the network. */
+async function goOffline(page: Page) {
   await page.goto('/');
   await page.evaluate(() => navigator.serviceWorker.ready);
   // Activated is not yet in control: that needs clients.claim() to reach this page.
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
-  await context.setOffline(true);
+  await page.context().setOffline(true);
+}
+
+test('offline: a first visit is enough for rendering, Asian text and OCR', async ({ page }) => {
+  await goOffline(page);
 
   await openTool(page, 'pdf-to-png');
   await page
@@ -194,6 +196,72 @@ test('offline: a first visit is enough for rendering, Asian text and OCR', async
   await openTool(page, 'ocr');
   await page.locator('input[type=file]').setInputFiles(fixture('scan.pdf'));
   expect(await pageCount(await downloadFrom(page, 'Make searchable'))).toBe(1);
+});
+
+/** A fax image, a JPEG 2000 image and a CMYK fill side by side; pdf.js loads a file for each. */
+function scannedPdf(): Buffer {
+  // CCITT Group 4, 64x64, left half black. The first row is coded as a white run of 0
+  // and a black run of 32; every later row repeats the one above it.
+  const bits = `001${'00110101'}${'000001101010'}1${'111'.repeat(63)}${'000000000001'.repeat(2)}`;
+  const fax = bits.match(/.{1,8}/g)!.map((byte) => parseInt(byte.padEnd(8, '0'), 2));
+  // A 32x32 red square, encoded by OpenJPEG.
+  const jpx = Buffer.from(
+    '/0//UQAvAAAAAAAgAAAAIAAAAAAAAAAAAAAAIAAAACAAAAAAAAAAAAADBwEBBwEBBwEB/1IADAAAAAEAAAQEAAH/' +
+      'XAAEQED/ZAAlAAFDcmVhdGVkIGJ5IE9wZW5KUEVHIHZlcnNpb24gMi41LjT/kAAKAAAAAAAvAAH/k8+0IBQAXK//' +
+      'f+zn34BAEVBUr/9vj43fgEARUFSv/2+Pjf/Z',
+    'base64',
+  );
+  const content =
+    'q 100 0 0 100 0 0 cm /Fax Do Q q 100 0 0 100 100 0 cm /Jpx Do Q 0 1 1 0 k 200 0 100 100 re f';
+  const stream = (dict: string, data: string) =>
+    `<<${dict}/Length ${data.length}>>stream\n${data}\nendstream`;
+  const image = '/Type/XObject/Subtype/Image';
+  return buildPdf([
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R/Resources<</XObject<</Fax 5 0 R/Jpx 6 0 R>>>>>>',
+    stream('', content),
+    stream(
+      `${image}/Width 64/Height 64/BitsPerComponent 1/ColorSpace/DeviceGray/Filter/CCITTFaxDecode/DecodeParms<</K -1/Columns 64/Rows 64>>`,
+      Buffer.from(fax).toString('latin1'),
+    ),
+    stream(
+      `${image}/Width 32/Height 32/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/JPXDecode`,
+      jpx.toString('latin1'),
+    ),
+  ]);
+}
+
+test('offline: fax and JPEG 2000 scans and CMYK colours are drawn', async ({ page }) => {
+  await goOffline(page);
+  await openTool(page, 'pdf-to-png');
+  // pdf.js reports a missing file only as a warning from its worker.
+  const warnings: string[] = [];
+  page.on('console', (message) => {
+    if (message.text().startsWith('Warning:')) warnings.push(message.text());
+  });
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'scan.pdf', mimeType: 'application/pdf', buffer: scannedPdf() });
+  await page.getByLabel('Resolution').selectOption('1');
+  const png = await downloadFrom(page, 'Export PNG');
+  const colours = await page.evaluate(
+    async (bytes) => {
+      const image = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+      const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d')!;
+      ctx.drawImage(image, 0, 0);
+      return [25, 75, 150, 250].map((x) => [...ctx.getImageData(x, 50, 1, 1).data].slice(0, 3));
+    },
+    [...png],
+  );
+  expect(colours.slice(0, 3)).toEqual([
+    [0, 0, 0],
+    [255, 255, 255],
+    [255, 0, 0],
+  ]);
+  // Red ink through the colour profile. The built-in conversion gives a brighter 255, 46, 23.
+  expect(colours[3][0]).toBeLessThan(245);
+  expect(warnings).toEqual([]);
 });
 
 /** One blank page, encrypted with an owner password only: anyone can open it, nobody may edit it. */

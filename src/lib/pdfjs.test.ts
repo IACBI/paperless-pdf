@@ -3,7 +3,7 @@ import { RESTRICTED_PDF_MESSAGE, ResourceLimitError } from './limits';
 
 const { getDocument } = vi.hoisted(() => ({ getDocument: vi.fn() }));
 
-vi.mock('pdfjs-dist', () => ({ PDFWorker: class {}, getDocument }));
+vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({ PDFWorker: class {}, getDocument }));
 vi.stubGlobal('Worker', class {});
 URL.createObjectURL = () => 'blob:worker';
 
@@ -24,7 +24,7 @@ function fakePage(width = 100, height = 200): FakePage {
 }
 
 function fakeDocument(page: FakePage) {
-  return { numPages: 1, getPage: vi.fn(async () => page), destroy: vi.fn() };
+  return { numPages: 1, getPage: vi.fn(async () => page) };
 }
 
 // jsdom has no 2D canvas, so the context and encoder are stubbed. The last
@@ -46,7 +46,7 @@ beforeEach(() => {
 
 describe('loadPdf', () => {
   it('destroys the document when it has too many pages', async () => {
-    // Destroying the loading task destroys its document (PDFDocumentProxy.destroy calls it).
+    // Destroying the loading task destroys its document.
     const task = { promise: Promise.resolve({ numPages: 5000 }), destroy: vi.fn() };
     getDocument.mockReturnValue(task);
 
@@ -63,7 +63,7 @@ describe('loadPdf', () => {
   });
 
   it('refuses a protected PDF only when it is opened for editing', async () => {
-    const doc = { numPages: 1, getPermissions: async () => [4] };
+    const doc = { numPages: 1, getPermissions: async () => new Set([4]) };
     const task = { promise: Promise.resolve(doc), destroy: vi.fn() };
     getDocument.mockReturnValue(task);
 

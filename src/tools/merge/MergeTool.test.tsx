@@ -26,7 +26,7 @@ function deferred<T>() {
 }
 
 function fakeDoc(numPages: number) {
-  return { numPages, destroy: vi.fn() };
+  return { numPages, loadingTask: { destroy: vi.fn() } };
 }
 
 // Counts reads so a test can tell when the bytes are fetched from the File.
@@ -55,7 +55,7 @@ describe('MergeTool document lifecycle', () => {
     unmount();
     await act(async () => load.resolve(doc));
 
-    expect(doc.destroy).toHaveBeenCalledTimes(1);
+    expect(doc.loadingTask.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('keeps both overlapping loads, then releases everything on unmount', async () => {
@@ -75,12 +75,12 @@ describe('MergeTool document lifecycle', () => {
     await act(async () => a.resolve(docA));
 
     expect(screen.getByText(/3 pages from 2 files/)).toBeInTheDocument();
-    expect(docA.destroy).not.toHaveBeenCalled();
-    expect(docB.destroy).not.toHaveBeenCalled();
+    expect(docA.loadingTask.destroy).not.toHaveBeenCalled();
+    expect(docB.loadingTask.destroy).not.toHaveBeenCalled();
 
     unmount();
-    expect(docA.destroy).toHaveBeenCalledTimes(1);
-    expect(docB.destroy).toHaveBeenCalledTimes(1);
+    expect(docA.loadingTask.destroy).toHaveBeenCalledTimes(1);
+    expect(docB.loadingTask.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('disables Clear all while a file is loading', async () => {
@@ -107,7 +107,7 @@ describe('MergeTool document lifecycle', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
 
-    expect(doc.destroy).toHaveBeenCalledTimes(1);
+    expect(doc.loadingTask.destroy).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/from 1 file/)).toBeNull();
   });
 
@@ -145,7 +145,7 @@ describe('MergeTool page removal', () => {
     await screen.findByText(/2 pages from 2 files/);
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete page 1 from a.pdf' }));
-    expect(docA.destroy).toHaveBeenCalledTimes(1);
+    expect(docA.loadingTask.destroy).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/1 page from 1 file/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete page 1 from b.pdf' })).toHaveFocus();
 

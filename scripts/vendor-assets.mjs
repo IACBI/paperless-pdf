@@ -3,7 +3,7 @@
 // `npm run vendor` (also wired to postinstall).
 //
 // Copies:
-//   - pdf.js character maps and standard fonts -> public/pdfjs/*
+//   - pdf.js character maps, fonts, decoders and colour profile -> public/pdfjs/*
 //   - tesseract.js worker  -> public/tesseract/worker.min.js
 //   - tesseract WASM core  -> public/tesseract/*
 // Downloads:
@@ -16,7 +16,7 @@ import { createWriteStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -53,12 +53,14 @@ const sha256 = async (p) =>
 
 async function copyPdfjsAssets() {
   await rm(PDFJS_DIR, { recursive: true, force: true });
-  for (const dir of ['cmaps', 'standard_fonts']) {
+  for (const dir of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
     await cp(join(root, 'node_modules', 'pdfjs-dist', dir), join(PDFJS_DIR, dir), {
       recursive: true,
+      // QuickJS runs scripts embedded in PDFs, which this app never does.
+      filter: (path) => !basename(path).startsWith('quickjs'),
     });
   }
-  console.log('✓ pdf.js character maps and standard fonts');
+  console.log('✓ pdf.js character maps, fonts, image decoders and colour profile');
 }
 
 async function copyWorkerAndCore() {
