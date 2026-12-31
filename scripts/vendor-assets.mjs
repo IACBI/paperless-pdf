@@ -1,8 +1,9 @@
-// Vendors all Tesseract OCR assets into public/ so the app runs OCR fully
-// offline with zero third-party requests (the privacy invariant). Run via
-// `npm run vendor:ocr` (also wired to postinstall).
+// Vendors the engine assets that are loaded by URL into public/, so the app runs
+// fully offline with zero third-party requests (the privacy invariant). Run via
+// `npm run vendor` (also wired to postinstall).
 //
 // Copies:
+//   - pdf.js character maps and standard fonts -> public/pdfjs/*
 //   - tesseract.js worker  -> public/tesseract/worker.min.js
 //   - tesseract WASM core  -> public/tesseract/*
 // Downloads:
@@ -10,7 +11,7 @@
 //
 // Add languages by extending LANGS below (see CLAUDE.md → "add an OCR language").
 
-import { mkdir, copyFile, access, readFile, rename, rm } from 'node:fs/promises';
+import { access, copyFile, cp, mkdir, readFile, rename, rm } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
@@ -19,6 +20,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const PDFJS_DIR = join(root, 'public', 'pdfjs');
 const TESS_DIR = join(root, 'public', 'tesseract');
 const DATA_DIR = join(root, 'public', 'tessdata');
 
@@ -34,15 +36,10 @@ const TESSDATA_SHA256 = {
   eng: '18c1ac52b75e35d44735fb6c2a60acfaf23033524653200738e98f0243edb75b',
 };
 
-// We run LSTM only (tessdata_fast is LSTM), so we ship just the LSTM cores:
-// the SIMD build for modern browsers and the non-SIMD build as a fallback.
-// The legacy/full cores are only needed with legacyCore:true, which we don't use.
-const CORE_FILES = [
-  'tesseract-core-lstm.wasm',
-  'tesseract-core-lstm.wasm.js',
-  'tesseract-core-simd-lstm.wasm',
-  'tesseract-core-simd-lstm.wasm.js',
-];
+// tessdata_fast is LSTM only, so the legacy cores are not needed. Neither is the
+// non-SIMD build: every browser that runs this pdf.js version has WASM SIMD. The
+// .wasm.js file carries the binary inside it, so there is no separate .wasm.
+const CORE_FILE = 'tesseract-core-simd-lstm.wasm.js';
 
 const exists = (p) =>
   access(p)
@@ -54,7 +51,18 @@ const sha256 = async (p) =>
     .update(await readFile(p))
     .digest('hex');
 
+async function copyPdfjsAssets() {
+  await rm(PDFJS_DIR, { recursive: true, force: true });
+  for (const dir of ['cmaps', 'standard_fonts']) {
+    await cp(join(root, 'node_modules', 'pdfjs-dist', dir), join(PDFJS_DIR, dir), {
+      recursive: true,
+    });
+  }
+  console.log('✓ pdf.js character maps and standard fonts');
+}
+
 async function copyWorkerAndCore() {
+  await rm(TESS_DIR, { recursive: true, force: true });
   await mkdir(TESS_DIR, { recursive: true });
 
   const worker = join(root, 'node_modules', 'tesseract.js', 'dist', 'worker.min.js');
@@ -63,15 +71,12 @@ async function copyWorkerAndCore() {
 
   // A missing core file fails the same way a bad traineddata digest does: the
   // throw reaches the top-level catch, which exits 1 in CI and warns locally.
-  const coreDir = join(root, 'node_modules', 'tesseract.js-core');
-  for (const f of CORE_FILES) {
-    const src = join(coreDir, f);
-    if (!(await exists(src))) {
-      throw new Error(`tesseract core file ${f} not found in node_modules/tesseract.js-core`);
-    }
-    await copyFile(src, join(TESS_DIR, f));
+  const core = join(root, 'node_modules', 'tesseract.js-core', CORE_FILE);
+  if (!(await exists(core))) {
+    throw new Error(`${CORE_FILE} not found in node_modules/tesseract.js-core`);
   }
-  console.log(`✓ tesseract WASM core (${CORE_FILES.length} files)`);
+  await copyFile(core, join(TESS_DIR, CORE_FILE));
+  console.log(`✓ ${CORE_FILE}`);
 }
 
 async function downloadLangs() {
@@ -81,13 +86,17 @@ async function downloadLangs() {
     if (!expected) throw new Error(`no pinned SHA-256 for ${lang}`);
 
     const dest = join(DATA_DIR, `${lang}.traineddata.gz`);
-    if ((await exists(dest)) && (await sha256(dest)) === expected) {
-      console.log(`• ${lang}.traineddata.gz already present and verified, skipping`);
-      continue;
+    if (await exists(dest)) {
+      if ((await sha256(dest)) === expected) {
+        console.log(`• ${lang}.traineddata.gz already present and verified, skipping`);
+        continue;
+      }
+      // Removed before the download: if that fails, the next build must not ship this file.
+      await rm(dest);
     }
     const url = `${TESSDATA_BASE}/${lang}.traineddata.gz`;
     process.stdout.write(`↓ downloading ${lang}.traineddata.gz … `);
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
     if (!res.ok || !res.body) {
       throw new Error(`failed (${res.status}) from ${url}`);
     }
@@ -111,15 +120,16 @@ async function downloadLangs() {
 }
 
 try {
+  await copyPdfjsAssets();
   await copyWorkerAndCore();
   await downloadLangs();
-  console.log('\nTesseract assets vendored into public/. OCR will run fully offline.');
+  console.log('\nEngine assets vendored into public/. The app will run fully offline.');
 } catch (err) {
-  console.error('\n⚠  Could not vendor all Tesseract assets:', err.message);
+  console.error('\n⚠  Could not vendor all engine assets:', err.message);
   console.error(
     'The app still builds, but OCR will not work until the assets are present.\n' +
       'Fix the cause above (network access for language data, `npm ci` for\n' +
-      'tesseract.js-core), then re-run `npm run vendor:ocr`.',
+      'the packages), then re-run `npm run vendor`.',
   );
   // In CI, a missing or unverified asset must fail the job rather than ship
   // a build without OCR data. Locally, OCR is optional, so don't block installs.
