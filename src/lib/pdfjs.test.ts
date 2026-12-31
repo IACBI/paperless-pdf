@@ -1,14 +1,13 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { ResourceLimitError } from './limits';
+import { RESTRICTED_PDF_MESSAGE, ResourceLimitError } from './limits';
 
 const { getDocument } = vi.hoisted(() => ({ getDocument: vi.fn() }));
 
-vi.mock('pdfjs-dist', () => ({ GlobalWorkerOptions: {}, getDocument }));
-vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?worker', () => ({ default: class {} }));
+vi.mock('pdfjs-dist', () => ({ PDFWorker: class {}, getDocument }));
+vi.stubGlobal('Worker', class {});
+URL.createObjectURL = () => 'blob:worker';
 
-const { loadPdf, renderPageToCanvas, renderPageToBlob, renderPageToDataUrl } = await import(
-  './pdfjs'
-);
+const { loadPdf, renderPageToCanvas, renderPageToBlob } = await import('./pdfjs');
 
 interface FakePage {
   getViewport: Mock;
@@ -47,11 +46,31 @@ beforeEach(() => {
 
 describe('loadPdf', () => {
   it('destroys the document when it has too many pages', async () => {
-    const doc = { numPages: 5000, destroy: vi.fn() };
-    getDocument.mockReturnValue({ promise: Promise.resolve(doc) });
+    // Destroying the loading task destroys its document (PDFDocumentProxy.destroy calls it).
+    const task = { promise: Promise.resolve({ numPages: 5000 }), destroy: vi.fn() };
+    getDocument.mockReturnValue(task);
 
     await expect(loadPdf(new Uint8Array([1, 2, 3]))).rejects.toBeInstanceOf(ResourceLimitError);
-    expect(doc.destroy).toHaveBeenCalledTimes(1);
+    expect(task.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('frees the worker side of a file that cannot be opened', async () => {
+    const task = { promise: Promise.reject(new Error('bad file')), destroy: vi.fn() };
+    getDocument.mockReturnValue(task);
+
+    await expect(loadPdf(new Uint8Array([1]))).rejects.toThrow('bad file');
+    expect(task.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a protected PDF only when it is opened for editing', async () => {
+    const doc = { numPages: 1, getPermissions: async () => [4] };
+    const task = { promise: Promise.resolve(doc), destroy: vi.fn() };
+    getDocument.mockReturnValue(task);
+
+    await expect(loadPdf(new Uint8Array([1]))).resolves.toBe(doc);
+    await expect(loadPdf(new Uint8Array([1]), { editable: true })).rejects.toThrow(
+      RESTRICTED_PDF_MESSAGE,
+    );
   });
 });
 
@@ -95,19 +114,6 @@ describe('canvas release on encoder failure', () => {
 
     await expect(renderPageToBlob(fakeDocument(page) as never, 1, 1)).rejects.toThrow(
       'canvas.toBlob returned null',
-    );
-    expect(lastCanvas()?.width).toBe(0);
-    expect(lastCanvas()?.height).toBe(0);
-  });
-
-  it('renderPageToDataUrl releases the canvas when toDataURL throws', async () => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => {
-      throw new Error('encode failed');
-    });
-    const page = fakePage();
-
-    await expect(renderPageToDataUrl(fakeDocument(page) as never, 1, 1)).rejects.toThrow(
-      'encode failed',
     );
     expect(lastCanvas()?.width).toBe(0);
     expect(lastCanvas()?.height).toBe(0);

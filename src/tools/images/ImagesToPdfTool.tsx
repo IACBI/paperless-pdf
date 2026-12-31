@@ -1,219 +1,223 @@
-import { useRef, useState } from 'react';
-import {
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from '@dnd-kit/core';
-import {
-  SortableContext,
-  arrayMove,
-  rectSortingStrategy,
-  sortableKeyboardCoordinates,
-  useSortable,
-} from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import FileDropzone from '../../components/FileDropzone';
 import Button from '../../components/Button';
-import Spinner from '../../components/Spinner';
+import LoadingLine from '../../components/LoadingLine';
+import Notice from '../../components/Notice';
+import { SortableGrid, SortableTile } from '../../components/SortableGrid';
+import Toolbar from '../../components/Toolbar';
 import ToolShell from '../../components/ToolShell';
-import { imagesToPdf, detectFormat, type ImageInput, type PageLayout } from '../../lib/imagesToPdf';
 import {
+  detectFormat,
+  imagesToPdf,
+  inspectImage,
+  type ImageFormat,
+  type ImageInput,
+  type PageLayout,
+} from '../../lib/imagesToPdf';
+import {
+  UserFacingError,
   assertCumulativeInputSize,
   assertImageCount,
   assertImageSize,
-  userMessage,
+  rereadFile,
 } from '../../lib/limits';
 import { downloadBlob } from '../../lib/download';
+import { useJob } from '../useJob';
 
 interface ImageItem {
   id: string;
-  name: string;
-  bytes: Uint8Array;
-  format: 'jpg' | 'png';
+  file: File;
+  format: ImageFormat;
   url: string; // object URL for preview
 }
 
-function SortableThumb({ item, onDelete }: { item: ImageItem; onDelete: (id: string) => void }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: item.id,
-  });
-  return (
-    <li
-      ref={setNodeRef}
-      style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={[
-        'group relative overflow-hidden rounded-lg border bg-white shadow-sm',
-        isDragging ? 'z-10 border-brand-400 ring-2 ring-brand-300' : 'border-slate-200',
-      ].join(' ')}
-    >
-      <button
-        type="button"
-        className="block aspect-square w-full cursor-grab touch-none bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 active:cursor-grabbing"
-        aria-label={`${item.name}. Drag to reorder.`}
-        {...attributes}
-        {...listeners}
-      >
-        <img src={item.url} alt="" className="h-full w-full object-contain" draggable={false} />
-      </button>
-      <div className="flex items-center justify-between gap-1 border-t border-slate-100 px-2 py-1 text-xs text-slate-500">
-        <span className="truncate" title={item.name}>
-          {item.name}
-        </span>
-        <button
-          type="button"
-          onClick={() => onDelete(item.id)}
-          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
-          aria-label={`Remove ${item.name}`}
-        >
-          ✕
-        </button>
-      </div>
-    </li>
-  );
+interface SortableImageProps {
+  item: ImageItem;
+  position: number;
+  onRemove: (id: string) => void;
 }
+
+const SortableImage = memo(function SortableImage({
+  item,
+  position,
+  onRemove,
+}: SortableImageProps) {
+  const { name } = item.file;
+  return (
+    <SortableTile
+      id={item.id}
+      position={position}
+      caption={name}
+      handleLabel={name}
+      aspect="aspect-square"
+      removeLabel={`Remove ${name}`}
+      onRemove={onRemove}
+    >
+      <img
+        src={item.url}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        className="page-image h-full w-full object-contain"
+        draggable={false}
+      />
+    </SortableTile>
+  );
+});
 
 export default function ImagesToPdfTool() {
   const [items, setItems] = useState<ImageItem[]>([]);
-  const [layout, setLayout] = useState<PageLayout>('fit');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // The same list for async code, which would otherwise see the items of an old render.
+  const itemsRef = useRef<ImageItem[]>([]);
   const idCounter = useRef(0);
+  // Bumped by reset and unmount, so files still being read are not added afterwards.
+  const generation = useRef(0);
+  // Drops are read one after another: the limits count what earlier drops added.
+  const queue = useRef(Promise.resolve());
 
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  const [layout, setLayout] = useState<PageLayout>('fit');
+  const [pendingLoads, setPendingLoads] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const { busy, run } = useJob(setError);
+  const loading = pendingLoads > 0;
+
+  const update = useCallback((next: ImageItem[]) => {
+    const kept = new Set(next);
+    for (const item of itemsRef.current) {
+      if (!kept.has(item)) URL.revokeObjectURL(item.url);
+    }
+    itemsRef.current = next;
+    setItems(next);
+  }, []);
+
+  useEffect(
+    () => () => {
+      generation.current++;
+      update([]);
+    },
+    [update],
   );
 
-  async function onFiles(files: File[]) {
-    setError(null);
-    const next: ImageItem[] = [];
-    let totalBytes = items.reduce((sum, i) => sum + i.bytes.byteLength, 0);
-    try {
-      for (const file of files) {
-        // Refuse by declared size before reading the file into memory.
+  async function addFiles(files: File[], isCurrent: () => boolean) {
+    const accepted: { file: File; format: ImageFormat }[] = [];
+    const failures: string[] = [];
+    let totalBytes = itemsRef.current.reduce((sum, i) => sum + i.file.size, 0);
+    for (const file of files) {
+      try {
+        // Refuse by declared size and count before reading the file into memory.
         assertImageSize(file.size);
         assertCumulativeInputSize(totalBytes, file.size);
+        assertImageCount(itemsRef.current.length + accepted.length + 1);
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!isCurrent()) return;
         const format = detectFormat(bytes);
-        if (!format) {
-          setError(`"${file.name}" is not a supported image (use JPG or PNG).`);
-          continue;
-        }
-        assertImageCount(items.length + next.length + 1);
-        totalBytes += bytes.byteLength;
-        next.push({
-          id: `img-${idCounter.current++}`,
-          name: file.name,
-          bytes,
-          format,
-          url: URL.createObjectURL(new Blob([bytes as BlobPart])),
-        });
+        if (!format) throw new UserFacingError('Not a supported image. Use JPG or PNG.');
+        // The preview decodes the whole image, so its pixel size is checked first.
+        inspectImage(bytes, format);
+        totalBytes += file.size;
+        accepted.push({ file, format });
+      } catch (e) {
+        if (!isCurrent()) return;
+        failures.push(
+          `${file.name}: ${e instanceof UserFacingError ? e.message : 'Could not read this image.'}`,
+        );
       }
-    } catch (e) {
-      // Keep the images accepted before the limit was hit; the rest are not added.
-      setError(userMessage(e, 'Could not read one of the images.'));
     }
-    setItems((prev) => [...prev, ...next]);
+    if (failures.length > 0) setError(failures.join('\n'));
+    update([
+      ...itemsRef.current,
+      ...accepted.map(({ file, format }) => ({
+        id: `img-${idCounter.current++}`,
+        file,
+        format,
+        url: URL.createObjectURL(file),
+      })),
+    ]);
   }
 
-  function onDragEnd(event: DragEndEvent) {
-    const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    setItems((prev) => {
-      const from = prev.findIndex((i) => i.id === active.id);
-      const to = prev.findIndex((i) => i.id === over.id);
-      return from === -1 || to === -1 ? prev : arrayMove(prev, from, to);
+  function onFiles(files: File[]) {
+    const current = generation.current;
+    const isCurrent = () => generation.current === current;
+    setError(null);
+    setPendingLoads((n) => n + 1);
+    queue.current = queue.current.then(async () => {
+      if (!isCurrent()) return;
+      await addFiles(files, isCurrent);
+      // After reset the count was already zeroed, so a superseded call must not decrement it.
+      if (isCurrent()) setPendingLoads((n) => n - 1);
     });
   }
 
-  function removeItem(id: string) {
-    setItems((prev) => {
-      const found = prev.find((i) => i.id === id);
-      if (found) URL.revokeObjectURL(found.url);
-      return prev.filter((i) => i.id !== id);
-    });
-  }
+  const removeItem = useCallback(
+    (id: string) => update(itemsRef.current.filter((i) => i.id !== id)),
+    [update],
+  );
 
   function reset() {
-    items.forEach((i) => URL.revokeObjectURL(i.url));
-    setItems([]);
+    generation.current++;
+    setPendingLoads(0);
+    update([]);
     setError(null);
   }
 
-  async function handleConvert() {
-    if (items.length === 0) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const inputs: ImageInput[] = items.map((i) => ({
-        bytes: i.bytes,
-        format: i.format,
-        name: i.name,
-      }));
+  const handleConvert = () =>
+    run(async (signal) => {
+      const inputs: ImageInput[] = [];
+      for (const { file, format } of items) {
+        inputs.push({ bytes: await rereadFile(file), format, name: file.name });
+      }
       const bytes = await imagesToPdf(inputs, { layout });
+      signal.throwIfAborted();
       downloadBlob(bytes, 'images.pdf');
-    } catch (e) {
-      setError(userMessage(e, e instanceof Error ? e.message : 'Conversion failed.'));
-    } finally {
-      setBusy(false);
-    }
-  }
+    }, 'The PDF could not be created. One of the images may be damaged.');
 
   return (
     <ToolShell toolId="images-to-pdf">
       <FileDropzone
         accept="image/jpeg,image/png"
         onFiles={onFiles}
-        label="Drop JPG or PNG images"
-        hint="or click to browse — drag thumbnails to set page order"
+        label={items.length > 0 ? 'Add more images' : 'Drop JPG or PNG images here'}
+        hint={items.length > 0 ? 'drop them here or click to browse' : 'or click to browse'}
+        compact={items.length > 0}
       />
 
-      {error && (
-        <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
+      {loading && <LoadingLine>Reading images…</LoadingLine>}
+      {error && <Notice tone="error">{error}</Notice>}
 
       {items.length > 0 && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="flex items-center gap-2 text-sm text-slate-700">
-              Page size
-              <select
-                value={layout}
-                onChange={(e) => setLayout(e.target.value as PageLayout)}
-                className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200"
-              >
-                <option value="fit">Fit to each image</option>
-                <option value="a4">A4 (centered)</option>
-                <option value="letter">Letter (centered)</option>
-              </select>
-            </label>
-            <div className="flex gap-2">
-              <Button variant="ghost" onClick={reset} disabled={busy}>
-                Clear all
-              </Button>
-              <Button onClick={handleConvert} disabled={busy}>
-                {busy ? <Spinner className="h-4 w-4" /> : null}
-                Create PDF
-              </Button>
+        <>
+          <Toolbar>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-3 text-sm font-semibold">
+                Page size
+                <select
+                  value={layout}
+                  onChange={(e) => setLayout(e.target.value as PageLayout)}
+                  disabled={busy}
+                  className="field font-normal"
+                >
+                  <option value="fit">Same as each image</option>
+                  <option value="a4">A4</option>
+                  <option value="letter">Letter</option>
+                </select>
+              </label>
+              <div className="flex gap-2">
+                <Button variant="ghost" onClick={reset} disabled={busy}>
+                  Clear all
+                </Button>
+                <Button onClick={handleConvert} busy={busy} disabled={busy || loading}>
+                  Create PDF
+                </Button>
+              </div>
             </div>
-          </div>
+          </Toolbar>
 
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-            <SortableContext items={items.map((i) => i.id)} strategy={rectSortingStrategy}>
-              <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                {items.map((item) => (
-                  <SortableThumb key={item.id} item={item} onDelete={removeItem} />
-                ))}
-              </ul>
-            </SortableContext>
-          </DndContext>
-        </div>
+          <SortableGrid items={items} nameOf={(i) => i.file.name} onReorder={update}>
+            {(item, position) => (
+              <SortableImage key={item.id} item={item} position={position} onRemove={removeItem} />
+            )}
+          </SortableGrid>
+        </>
       )}
     </ToolShell>
   );

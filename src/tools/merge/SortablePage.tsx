@@ -1,79 +1,50 @@
-import { useSortable } from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
+import { memo } from 'react';
 import PageThumbnail from '../../components/PageThumbnail';
+import { SortableTile } from '../../components/SortableGrid';
 import type { PDFDocumentProxy } from '../../lib/pdfjs';
+
+/** An opened PDF. It is released once none of its pages are left in the grid. */
+export interface Source {
+  /**
+   * The File, not its bytes. pdf.js keeps its own copy of each document for the
+   * session; the raw bytes are re-read only when the user merges.
+   */
+  file: File;
+  /** Kept open so thumbnails can render as tiles scroll into view. */
+  doc: PDFDocumentProxy;
+}
 
 export interface MergePage {
   /** Stable unique id for dnd. */
   id: string;
-  sourceIndex: number;
+  source: Source;
   pageIndex: number;
-  sourceName: string;
 }
 
 interface SortablePageProps {
   page: MergePage;
-  /** The loaded document this page belongs to; its thumbnail renders on demand. */
-  doc: PDFDocumentProxy;
-  /** 1-based position shown to the user. */
   position: number;
   onDelete: (id: string) => void;
 }
 
-export default function SortablePage({ page, doc, position, onDelete }: SortablePageProps) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: page.id,
-  });
-
+export default memo(function SortablePage({ page, position, onDelete }: SortablePageProps) {
+  const { name } = page.source.file;
   return (
-    <li
-      ref={setNodeRef}
-      style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={[
-        'group relative flex flex-col overflow-hidden rounded-lg border bg-white shadow-sm',
-        isDragging ? 'z-10 border-brand-400 ring-2 ring-brand-300' : 'border-slate-200',
-      ].join(' ')}
+    <SortableTile
+      id={page.id}
+      position={position}
+      caption={name}
+      handleLabel={`Page ${position} from ${name}`}
+      aspect="aspect-[3/4]"
+      removeLabel={`Delete page ${position} from ${name}`}
+      onRemove={onDelete}
     >
-      {/* Drag handle covers the thumbnail; keyboard-operable via dnd-kit. */}
-      <button
-        type="button"
-        className="block aspect-[3/4] w-full cursor-grab touch-none bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 active:cursor-grabbing"
-        aria-label={`Page ${position} from ${page.sourceName}. Drag to reorder.`}
-        {...attributes}
-        {...listeners}
-      >
-        <PageThumbnail
-          doc={doc}
-          pageNumber={page.pageIndex + 1}
-          scale={0.4}
-          className="h-full w-full"
-        />
-      </button>
-
-      <div className="flex items-center justify-between gap-1 border-t border-slate-100 px-2 py-1 text-xs text-slate-500">
-        <span className="truncate" title={page.sourceName}>
-          {position}. {page.sourceName}
-        </span>
-        <button
-          type="button"
-          onClick={() => onDelete(page.id)}
-          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
-          aria-label={`Delete page ${position} from ${page.sourceName}`}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="h-4 w-4"
-            aria-hidden="true"
-          >
-            <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m2 0v14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V6" />
-          </svg>
-        </button>
-      </div>
-    </li>
+      <PageThumbnail
+        doc={page.source.doc}
+        pageNumber={page.pageIndex + 1}
+        scale={0.4}
+        className="h-full w-full"
+      />
+    </SortableTile>
   );
-}
+});

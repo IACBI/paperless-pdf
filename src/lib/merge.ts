@@ -1,10 +1,6 @@
-import { PDFDocument } from 'pdf-lib';
-import {
-  assertCumulativeInputSize,
-  assertCumulativePageCount,
-  assertInputSize,
-  assertPageCount,
-} from './limits';
+import { PDFDocument, type PDFPage } from 'pdf-lib';
+import { assertCumulativeInputSize, assertCumulativePageCount } from './limits';
+import { loadForEditing } from './pdfLib';
 
 /** A single page selected from a source document, used to build the merge order. */
 export interface PageRef {
@@ -39,11 +35,9 @@ export async function mergePdfs(
   let totalBytes = 0;
   let totalPages = 0;
   for (const bytes of sources) {
-    assertInputSize(bytes.byteLength);
     assertCumulativeInputSize(totalBytes, bytes.byteLength);
-    const doc = await PDFDocument.load(bytes);
+    const doc = await loadForEditing(bytes);
     const pageCount = doc.getPageCount();
-    assertPageCount(pageCount);
     assertCumulativePageCount(totalPages, pageCount);
     totalBytes += bytes.byteLength;
     totalPages += pageCount;
@@ -58,8 +52,7 @@ export async function mergePdfs(
 
   const out = await PDFDocument.create();
 
-  // Group consecutive refs by source so we can batch copyPages calls, but still
-  // honor arbitrary cross-document ordering and duplication.
+  const wanted = new Map<number, Set<number>>();
   for (const { sourceIndex, pageIndex } of pages) {
     const src = loaded[sourceIndex];
     if (!src) {
@@ -71,8 +64,26 @@ export async function mergePdfs(
           `(has ${src.getPageCount()} pages)`,
       );
     }
-    const [copied] = await out.copyPages(src, [pageIndex]);
-    out.addPage(copied);
+    const indices = wanted.get(sourceIndex) ?? new Set();
+    wanted.set(sourceIndex, indices.add(pageIndex));
+  }
+
+  // One copyPages call per source: each call copies shared fonts and images
+  // again, so copying page by page would multiply them in the output.
+  const copies = new Map<string, PDFPage>();
+  for (const [sourceIndex, set] of wanted) {
+    const indices = [...set];
+    const copied = await out.copyPages(loaded[sourceIndex], indices);
+    copied.forEach((page, i) => copies.set(`${sourceIndex}:${indices[i]}`, page));
+  }
+
+  for (const { sourceIndex, pageIndex } of pages) {
+    const key = `${sourceIndex}:${pageIndex}`;
+    let page = copies.get(key);
+    // A page object can be added once, so a repeated page needs its own copy.
+    if (page) copies.delete(key);
+    else [page] = await out.copyPages(loaded[sourceIndex], [pageIndex]);
+    out.addPage(page);
   }
 
   if (out.getPageCount() === 0) {

@@ -14,14 +14,9 @@ export function downloadBlob(data: Blob | Uint8Array, filename: string): void {
     a.click();
     a.remove();
   } finally {
-    // Revoke on the next tick so the click has a chance to start.
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    // Safari may ask before it starts reading the blob, so the URL has to outlive the click.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
-}
-
-/** Replace a file's extension, e.g. swapExt("scan.pdf", "png") → "scan.png". */
-export function swapExt(filename: string, ext: string): string {
-  return filename.replace(/\.[^./\\]+$/, '') + '.' + ext;
 }
 
 /** Append a suffix before the extension, e.g. addSuffix("a.pdf","-merged"). */

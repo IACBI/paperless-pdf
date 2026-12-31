@@ -35,8 +35,35 @@ export const MAX_IMAGE_PIXELS = 40_000_000;
  */
 export const MAX_RENDER_PIXELS = 40_000_000;
 
-/** Thrown when input exceeds a limit. Its message is safe to show the user. */
-export class ResourceLimitError extends Error {
+/**
+ * Largest image inside a PDF that pdf.js will decode, in pixels. pdf.js leaves a
+ * bigger one out of the page, so this sits far above real scans (A0 at 300 dpi is
+ * about 140M) and only stops decompression bombs.
+ */
+export const MAX_PDF_IMAGE_PIXELS = 200_000_000;
+
+/**
+ * Longest canvas side. Chromium and Firefox stop near 32,767 px and Safari at
+ * 16,384, and past that the canvas is silently blank.
+ */
+export const MAX_RENDER_EDGE = 16_384;
+
+/** Combined size of the PNGs in one export; they are all in memory while the ZIP is built. */
+export const MAX_PNG_OUTPUT_BYTES = 1024 * 1024 * 1024;
+
+export const RESTRICTED_PDF_MESSAGE =
+  'This PDF is protected against changes. Remove its password or restrictions first.';
+
+/** An error whose message is written for the user and safe to show as it is. */
+export class UserFacingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserFacingError';
+  }
+}
+
+/** Thrown when input exceeds a limit. */
+export class ResourceLimitError extends UserFacingError {
   constructor(message: string) {
     super(message);
     this.name = 'ResourceLimitError';
@@ -142,9 +169,17 @@ export function assertRenderSize(width: number, height: number): void {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     throw new ResourceLimitError('This page has an invalid size and cannot be rendered.');
   }
-  if (width * height > MAX_RENDER_PIXELS) {
+  if (width * height > MAX_RENDER_PIXELS || Math.max(width, height) > MAX_RENDER_EDGE) {
     throw new ResourceLimitError(
       `This page is too large to render at this resolution (${Math.ceil(width)}×${Math.ceil(height)} px). Try a lower scale or resolution.`,
+    );
+  }
+}
+
+export function assertPngOutputSize(byteLength: number): void {
+  if (byteLength > MAX_PNG_OUTPUT_BYTES) {
+    throw new ResourceLimitError(
+      `The PNGs add up to more than ${MAX_PNG_OUTPUT_BYTES / 1024 ** 3} GB. Export fewer pages at a time or choose a lower resolution.`,
     );
   }
 }
@@ -155,7 +190,21 @@ export async function readPdfFile(file: Pick<File, 'size' | 'arrayBuffer'>): Pro
   return new Uint8Array(await file.arrayBuffer());
 }
 
-/** Message to show in the UI: limit errors are explicit, anything else gets the fallback. */
+/**
+ * Read a file again when the user starts a job. Tools keep the File rather than
+ * its bytes, because pdf.js already holds a copy while the document is open.
+ */
+export async function rereadFile(file: File): Promise<Uint8Array> {
+  try {
+    return new Uint8Array(await file.arrayBuffer());
+  } catch {
+    throw new UserFacingError(
+      `Could not read "${file.name}" again. It may have been moved, changed or deleted.`,
+    );
+  }
+}
+
+/** Message to show in the UI: errors written for the user as they are, anything else the fallback. */
 export function userMessage(error: unknown, fallback: string): string {
-  return error instanceof ResourceLimitError ? error.message : fallback;
+  return error instanceof UserFacingError ? error.message : fallback;
 }

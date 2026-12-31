@@ -1,22 +1,18 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
+import { Link } from 'react-router';
 import FileDropzone from '../../components/FileDropzone';
 import Button from '../../components/Button';
-import Spinner from '../../components/Spinner';
+import FileBar from '../../components/FileBar';
+import LoadingLine from '../../components/LoadingLine';
+import Notice from '../../components/Notice';
+import ProgressBar from '../../components/ProgressBar';
 import ToolShell from '../../components/ToolShell';
-import { readPdfFile, userMessage } from '../../lib/limits';
+import { rereadFile } from '../../lib/limits';
 import { compressPdf } from '../../lib/compress';
 import { downloadBlob, addSuffix } from '../../lib/download';
-
-interface Loaded {
-  name: string;
-  bytes: Uint8Array;
-}
-
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-}
+import { formatBytes, plural } from '../../lib/format';
+import { useJob } from '../useJob';
+import { useOpenPdf } from '../useOpenPdf';
 
 interface Result {
   bytes: Uint8Array;
@@ -25,185 +21,177 @@ interface Result {
 }
 
 export default function CompressTool() {
-  const [doc, setDoc] = useState<Loaded | null>(null);
   const [dpi, setDpi] = useState(150);
   const [quality, setQuality] = useState(0.7);
-  const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [result, setResult] = useState<Result | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  async function onFiles(files: File[]) {
-    const file = files.find((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
-    if (!file) {
-      setError('Please choose a PDF file.');
-      return;
-    }
-    setError(null);
-    setResult(null);
-    try {
-      setDoc({ name: file.name, bytes: await readPdfFile(file) });
-    } catch (e) {
-      setError(userMessage(e, 'Could not read that PDF.'));
-    }
-  }
+  const { doc, loading, error, setError, open, close } = useOpenPdf({
+    onOpen: () => setResult(null),
+  });
+  const { busy, run } = useJob(setError);
 
   async function handleCompress() {
     if (!doc) return;
-    setBusy(true);
-    setError(null);
+    const { file, pageCount } = doc;
     setResult(null);
-    setProgress({ done: 0, total: 1 });
-    try {
-      const bytes = await compressPdf(doc.bytes, { dpi, quality }, (done, total) =>
-        setProgress({ done, total }),
+    setProgress({ done: 0, total: pageCount });
+    await run(async (signal) => {
+      const bytes = await compressPdf(
+        await rereadFile(file),
+        { dpi, quality },
+        (done, total) => setProgress({ done, total }),
+        signal,
       );
+      signal.throwIfAborted();
       setResult({
         bytes,
-        filename: addSuffix(doc.name, '-compressed'),
-        originalSize: doc.bytes.byteLength,
+        filename: addSuffix(file.name, '-compressed'),
+        originalSize: file.size,
       });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Compression failed.');
-    } finally {
-      setBusy(false);
-      setProgress(null);
-    }
+    }, 'The PDF could not be compressed. It may be damaged.');
+    setProgress(null);
   }
 
-  const pct = progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
+  const saved = result ? 1 - result.bytes.byteLength / result.originalSize : 0;
 
   return (
-    <ToolShell toolId="compress">
+    <ToolShell toolId="compress" narrow>
       {!doc && (
         <FileDropzone
           accept="application/pdf"
           multiple={false}
-          onFiles={onFiles}
+          onFiles={open}
           label="Drop a PDF to compress"
-          hint="or click to browse"
         />
       )}
 
-      <div className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800">
-        <strong>Heads up:</strong> compression re-renders each page as an image, so existing
-        selectable text becomes part of the picture. To keep it searchable, run the{' '}
-        <strong>OCR</strong> tool on the result.
-      </div>
-
-      {error && (
-        <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
+      {loading && <LoadingLine>Opening PDF…</LoadingLine>}
+      {error && <Notice tone="error">{error}</Notice>}
 
       {doc && (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-slate-600">
-              <span className="font-medium text-slate-800">{doc.name}</span> ·{' '}
-              {formatBytes(doc.bytes.byteLength)}
-            </p>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                setDoc(null);
-                setResult(null);
-              }}
-            >
+        <div className="space-y-6 rounded-xl border border-line bg-surface p-4 sm:p-6">
+          <FileBar
+            name={doc.file.name}
+            detail={`${plural(doc.pageCount, 'page')}, ${formatBytes(doc.file.size)}`}
+          >
+            <Button variant="ghost" disabled={busy} onClick={close}>
               Choose another file
             </Button>
+          </FileBar>
+
+          <div className="grid gap-x-8 gap-y-6 sm:grid-cols-2">
+            <Slider
+              id="dpi"
+              label="Resolution"
+              display={`${dpi} DPI`}
+              help="Lower makes a smaller file with softer pages."
+              min={72}
+              max={300}
+              step={6}
+              value={dpi}
+              disabled={busy}
+              onChange={setDpi}
+            />
+            <Slider
+              id="quality"
+              label="JPEG quality"
+              display={`${Math.round(quality * 100)}%`}
+              help="Lower makes a smaller file with more artifacts."
+              min={0.3}
+              max={0.95}
+              step={0.05}
+              value={quality}
+              disabled={busy}
+              onChange={setQuality}
+            />
           </div>
 
-          <div className="grid gap-5 sm:grid-cols-2">
-            <div>
-              <label htmlFor="dpi" className="flex justify-between text-sm font-medium text-slate-700">
-                <span>Resolution</span>
-                <span className="text-slate-500">{dpi} DPI</span>
-              </label>
-              <input
-                id="dpi"
-                type="range"
-                min={72}
-                max={300}
-                step={6}
-                value={dpi}
-                onChange={(e) => setDpi(Number(e.target.value))}
-                className="mt-2 w-full accent-brand-600"
-              />
-              <p className="mt-1 text-xs text-slate-500">Lower DPI = smaller file, softer pages.</p>
-            </div>
-            <div>
-              <label
-                htmlFor="quality"
-                className="flex justify-between text-sm font-medium text-slate-700"
-              >
-                <span>JPEG quality</span>
-                <span className="text-slate-500">{Math.round(quality * 100)}%</span>
-              </label>
-              <input
-                id="quality"
-                type="range"
-                min={0.3}
-                max={0.95}
-                step={0.05}
-                value={quality}
-                onChange={(e) => setQuality(Number(e.target.value))}
-                className="mt-2 w-full accent-brand-600"
-              />
-              <p className="mt-1 text-xs text-slate-500">Lower quality = smaller file, more artifacts.</p>
-            </div>
-          </div>
-
-          <Button onClick={handleCompress} disabled={busy}>
-            {busy ? <Spinner className="h-4 w-4" /> : null}
-            Compress
+          <Button
+            variant={result ? 'secondary' : 'primary'}
+            onClick={handleCompress}
+            busy={busy}
+            disabled={busy}
+          >
+            {result ? 'Compress again' : 'Compress'}
           </Button>
 
           {progress && (
-            <div aria-live="polite">
-              <div className="mb-1 text-sm text-slate-600">
-                Rendering page {progress.done} of {progress.total}…
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                <div
-                  className="h-full rounded-full bg-brand-600 transition-all"
-                  style={{ width: `${pct}%` }}
-                  role="progressbar"
-                  aria-valuenow={pct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                />
-              </div>
-            </div>
+            <ProgressBar
+              label={`Rendering page ${Math.min(progress.done + 1, progress.total)} of ${progress.total}`}
+              value={progress.done / progress.total}
+            />
           )}
 
           {result && (
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <p className="text-sm text-slate-700">
-                {formatBytes(result.originalSize)} →{' '}
-                <span className="font-semibold text-slate-900">
-                  {formatBytes(result.bytes.byteLength)}
-                </span>{' '}
-                {result.bytes.byteLength < result.originalSize ? (
-                  <span className="text-green-700">
-                    (−{Math.round((1 - result.bytes.byteLength / result.originalSize) * 100)}%)
-                  </span>
+            <div className="flex animate-appear flex-wrap items-center justify-between gap-4 border-t border-line pt-6">
+              <div role="status">
+                <p className="text-lg font-semibold">
+                  {formatBytes(result.originalSize)} to {formatBytes(result.bytes.byteLength)}
+                </p>
+                {saved > 0 ? (
+                  <p className="text-sm text-ok">{Math.round(saved * 100)}% smaller</p>
                 ) : (
-                  <span className="text-amber-700">
-                    (no reduction — try a lower DPI or quality)
-                  </span>
+                  <p className="text-sm text-warn">
+                    Not smaller. Try a lower resolution or quality.
+                  </p>
                 )}
-              </p>
-              <div className="mt-3">
-                <Button onClick={() => downloadBlob(result.bytes, result.filename)}>
-                  Download compressed PDF
-                </Button>
               </div>
+              <Button onClick={() => downloadBlob(result.bytes, result.filename)}>
+                Download compressed PDF
+              </Button>
             </div>
           )}
         </div>
       )}
+
+      <Notice tone="warning">
+        Compressing turns each page into an image, so text can no longer be selected. To make it
+        searchable again, run the result through the{' '}
+        <Link to="/ocr" className="font-semibold underline underline-offset-4">
+          OCR tool
+        </Link>
+        .
+      </Notice>
     </ToolShell>
+  );
+}
+
+interface SliderProps {
+  id: string;
+  label: string;
+  display: string;
+  help: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  disabled: boolean;
+  onChange: (value: number) => void;
+}
+
+function Slider({ id, label, display, help, onChange, ...range }: SliderProps) {
+  const fill = ((range.value - range.min) / (range.max - range.min)) * 100;
+  return (
+    <div>
+      <div className="flex justify-between text-sm">
+        <label htmlFor={id} className="font-semibold">
+          {label}
+        </label>
+        <span className="tabular-nums text-muted">{display}</span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        {...range}
+        aria-valuetext={display}
+        aria-describedby={`${id}-help`}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="range"
+        style={{ '--fill': `${fill}%` } as CSSProperties}
+      />
+      <p id={`${id}-help`} className="text-sm text-muted">
+        {help}
+      </p>
+    </div>
   );
 }

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 /**
  * Hash-router navigation: nav links, back/forward, deep links, and the
- * catch-all placeholder route for unknown tools (`:tool` in src/App.tsx).
+ * catch-all route for unknown paths (src/pages/NotFound.tsx).
  */
 
 const toolNav = (page: import('@playwright/test').Page) =>
@@ -10,14 +10,14 @@ const toolNav = (page: import('@playwright/test').Page) =>
 
 test('nav links change the route and mark the active tool', async ({ page }) => {
   await page.goto('/');
-  await toolNav(page).getByRole('link', { name: 'Rotate pages' }).click();
+  await toolNav(page).getByRole('link', { name: 'Rotate' }).click();
 
   await expect(page).toHaveURL(/#\/rotate$/);
-  await expect(toolNav(page).getByRole('link', { name: 'Rotate pages' })).toHaveAttribute(
+  await expect(toolNav(page).getByRole('link', { name: 'Rotate' })).toHaveAttribute(
     'aria-current',
     'page',
   );
-  await expect(toolNav(page).getByRole('link', { name: 'Merge PDFs' })).not.toHaveAttribute(
+  await expect(toolNav(page).getByRole('link', { name: 'Merge' })).not.toHaveAttribute(
     'aria-current',
     'page',
   );
@@ -36,7 +36,7 @@ test('home card links navigate to the tool', async ({ page }) => {
     .getByRole('link', { name: /Split PDF/ })
     .click();
   await expect(page).toHaveURL(/#\/split$/);
-  await expect(toolNav(page).getByRole('link', { name: 'Split PDF' })).toHaveAttribute(
+  await expect(toolNav(page).getByRole('link', { name: 'Split' })).toHaveAttribute(
     'aria-current',
     'page',
   );
@@ -45,17 +45,17 @@ test('home card links navigate to the tool', async ({ page }) => {
 test('deep link to a tool renders it directly', async ({ page }) => {
   await page.goto('/#/merge');
   await expect(page.locator('input[type=file]')).toBeAttached();
-  await expect(toolNav(page).getByRole('link', { name: 'Merge PDFs' })).toHaveAttribute(
+  await expect(toolNav(page).getByRole('link', { name: 'Merge' })).toHaveAttribute(
     'aria-current',
     'page',
   );
 });
 
-test('unknown tool path shows the not-found placeholder and can return home', async ({ page }) => {
+test('unknown tool path shows the not-found page and can return home', async ({ page }) => {
   await page.goto('/#/does-not-exist');
   await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
 
-  await page.getByRole('link', { name: '← Back to all tools' }).click();
+  await page.getByRole('link', { name: 'Back to all tools' }).click();
   await expect(page).toHaveURL(/\/(#\/)?$/);
   await expect(page.getByRole('heading', { name: 'Page not found' })).toHaveCount(0);
   await expect(
@@ -63,7 +63,7 @@ test('unknown tool path shows the not-found placeholder and can return home', as
   ).toBeVisible();
 });
 
-test('unknown nested path shows the not-found placeholder', async ({ page }) => {
+test('unknown nested path shows the not-found page', async ({ page }) => {
   await page.goto('/#/tools/does-not-exist');
   await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
 });

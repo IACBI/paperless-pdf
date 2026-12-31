@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { TOOLS, getTool } from './registry';
 
@@ -11,8 +12,7 @@ describe('tool registry', () => {
     expect(new Set(TOOLS.map((t) => t.path)).size).toBe(TOOLS.length);
   });
 
-  it('resolves a tool by its path', () => {
-    expect(getTool('merge')?.title).toBe('Merge PDFs');
-    expect(getTool('does-not-exist')).toBeUndefined();
+  it('resolves a tool by its id', () => {
+    expect(getTool('merge').title).toBe('Merge PDFs');
   });
 });

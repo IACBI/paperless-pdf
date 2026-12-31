@@ -1,48 +1,112 @@
 import * as pdfjsLib from 'pdfjs-dist';
-// Vite bundles the worker from our own node_modules and serves it same-origin.
-// This keeps rendering fully local — no CDN, honoring the privacy invariant.
-import PdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker';
+// Vite serves the worker from our own node_modules, same-origin. This keeps
+// rendering fully local — no CDN, honoring the privacy invariant.
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { assertInputSize, assertPageCount, assertRenderSize } from './limits';
-
-pdfjsLib.GlobalWorkerOptions.workerPort = new PdfjsWorker();
+import {
+  MAX_PDF_IMAGE_PIXELS,
+  RESTRICTED_PDF_MESSAGE,
+  UserFacingError,
+  assertInputSize,
+  assertPageCount,
+  assertRenderSize,
+} from './limits';
 
 export type { PDFDocumentProxy };
 
+/** Longest edge of a thumbnail in pixels; enough for a grid tile on a 2× screen. */
+const THUMBNAIL_MAX_EDGE = 900;
+
+const absolute = (path: string) => new URL(path, document.baseURI).href;
+
 /**
- * Load a PDF for rendering with pdf.js. We pass a copy of the bytes because
- * pdf.js transfers/detaches the underlying buffer. Size and page-count limits
- * are enforced here because every rendering path goes through this function.
+ * A worker script loaded from the network takes its CSP from its own response
+ * headers, and a static host sends none. A blob worker inherits the page's
+ * policy, so the code that parses untrusted PDFs is held to connect-src 'self'.
  */
-export async function loadPdf(bytes: Uint8Array): Promise<PDFDocumentProxy> {
+function startWorker(): Worker {
+  const source = `import ${JSON.stringify(absolute(workerUrl))};`;
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+  return new Worker(url, { type: 'module' });
+}
+
+/**
+ * One worker for the whole session, owned here. If a loading task owned it,
+ * destroying one document would make the next one fail to open until it finished.
+ */
+let sharedWorker: pdfjsLib.PDFWorker | undefined;
+function getWorker(): pdfjsLib.PDFWorker {
+  // pdf.js infers this option's type from its default, null.
+  sharedWorker ??= new pdfjsLib.PDFWorker({ port: startWorker() as unknown as null });
+  return sharedWorker;
+}
+
+export interface LoadOptions {
+  /** Refuse PDFs with a password or restrictions, which pdf-lib cannot edit. */
+  editable?: boolean;
+}
+
+/**
+ * Load a PDF for rendering with pdf.js. Takes ownership of `bytes`: pdf.js moves
+ * the buffer to its worker, so a large file is never in memory twice. Size and
+ * page-count limits are enforced here because every rendering path goes through
+ * this function.
+ */
+export async function loadPdf(
+  bytes: Uint8Array,
+  { editable = false }: LoadOptions = {},
+): Promise<PDFDocumentProxy> {
   assertInputSize(bytes.byteLength);
-  // isEvalSupported:false keeps pdf.js from using `new Function` for PDF
-  // functions, so the app's CSP does not need 'unsafe-eval'.
-  const doc = await pdfjsLib.getDocument({ data: bytes.slice(), isEvalSupported: false }).promise;
+  const task = pdfjsLib.getDocument({
+    data: bytes,
+    worker: getWorker(),
+    // Keeps pdf.js from using `new Function` for PDF functions, so the app's
+    // CSP does not need 'unsafe-eval'.
+    isEvalSupported: false,
+    // The browser's decoder turns JPEGs by their EXIF tag, which a PDF viewer must
+    // ignore: photos that the PDF already places upright came out sideways.
+    isImageDecoderSupported: false,
+    maxImageSize: MAX_PDF_IMAGE_PIXELS,
+    // Vendored by scripts/vendor-assets.mjs. Without them, text in fonts the PDF
+    // does not embed (common in Chinese and Japanese files) is not drawn at all.
+    cMapUrl: absolute(`${import.meta.env.BASE_URL}pdfjs/cmaps/`),
+    standardFontDataUrl: absolute(`${import.meta.env.BASE_URL}pdfjs/standard_fonts/`),
+  });
   try {
+    const doc = await task.promise;
     assertPageCount(doc.numPages);
+    if (doc.numPages === 0) throw new UserFacingError('This PDF has no pages.');
+    // Permissions are null unless the file is encrypted.
+    if (editable && (await doc.getPermissions())) {
+      throw new UserFacingError(RESTRICTED_PDF_MESSAGE);
+    }
+    return doc;
   } catch (err) {
-    doc.destroy();
+    // Also frees the bytes the worker holds for a file that never opened.
+    await task.destroy();
     throw err;
   }
-  return doc;
 }
 
 /**
  * Render one page of a loaded document to a canvas and return it. `scale`
- * controls resolution (1 ≈ 72dpi). Used for thumbnails and rasterization.
- * On failure the canvas bitmap is released before the error propagates.
+ * controls resolution (1 ≈ 72dpi); `maxEdge` lowers it for pages that would
+ * exceed that many pixels on their longest side. The caller releases the canvas
+ * with {@link releaseCanvas}; on failure it is released before the error propagates.
  */
 export async function renderPageToCanvas(
   doc: PDFDocumentProxy,
   pageNumber: number,
   scale: number,
+  maxEdge = Infinity,
 ): Promise<HTMLCanvasElement> {
   const page = await doc.getPage(pageNumber);
   let canvas: HTMLCanvasElement | null = null;
   let done = false;
   try {
-    const viewport = page.getViewport({ scale });
+    let viewport = page.getViewport({ scale });
+    const edge = Math.max(viewport.width, viewport.height);
+    if (edge > maxEdge) viewport = page.getViewport({ scale: (scale * maxEdge) / edge });
     const width = Math.ceil(viewport.width);
     const height = Math.ceil(viewport.height);
     // Checked before allocation: a hostile page box times the scale can request
@@ -68,7 +132,7 @@ export async function renderPageToCanvas(
 }
 
 /** Zeroing the size frees the bitmap now instead of at garbage collection. */
-function releaseCanvas(canvas: HTMLCanvasElement | null): void {
+export function releaseCanvas(canvas: HTMLCanvasElement | null): void {
   if (!canvas) return;
   canvas.width = 0;
   canvas.height = 0;
@@ -90,8 +154,8 @@ export function canvasToBlob(
 }
 
 /**
- * Render a page straight to an encoded blob and release the canvas bitmap.
- * Thumbnail grids use this so rendered pixels do not pile up in memory; the
+ * Render a page thumbnail to an encoded blob and release the canvas bitmap, so
+ * rendered pixels do not pile up in memory. `scale` is for a 1× screen. The
  * caller turns the blob into an object URL and revokes it when done.
  */
 export async function renderPageToBlob(
@@ -100,26 +164,10 @@ export async function renderPageToBlob(
   scale: number,
   type = 'image/png',
 ): Promise<Blob> {
-  const canvas = await renderPageToCanvas(doc, pageNumber, scale);
+  const density = Math.min(window.devicePixelRatio || 1, 2);
+  const canvas = await renderPageToCanvas(doc, pageNumber, scale * density, THUMBNAIL_MAX_EDGE);
   try {
     return await canvasToBlob(canvas, type);
-  } finally {
-    releaseCanvas(canvas);
-  }
-}
-
-/**
- * Render a page to a data URL (PNG by default) — convenient for <img> thumbnails.
- */
-export async function renderPageToDataUrl(
-  doc: PDFDocumentProxy,
-  pageNumber: number,
-  scale = 0.4,
-  type = 'image/png',
-): Promise<string> {
-  const canvas = await renderPageToCanvas(doc, pageNumber, scale);
-  try {
-    return canvas.toDataURL(type);
   } finally {
     releaseCanvas(canvas);
   }

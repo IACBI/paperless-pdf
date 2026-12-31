@@ -1,33 +1,353 @@
 @import 'tailwindcss';
+@import '@fontsource-variable/schibsted-grotesk';
 
-/* Design tokens for the app theme. Tailwind v4 reads these via @theme. */
-@theme {
-  --color-brand-50: #f0fdfa;
-  --color-brand-100: #ccfbf1;
-  --color-brand-500: #14b8a6;
-  --color-brand-600: #0d9488;
-  --color-brand-700: #0f766e;
-  --color-brand-900: #134e4a;
+/*
+ * Theme tokens. Each theme defines every token, and src/lib/theme.test.ts checks
+ * the text and control pairs against WCAG AA, so a new theme needs only a block
+ * here and an entry in THEMES (src/lib/theme.ts).
+ */
+:root,
+[data-theme='daylight'] {
+  color-scheme: light;
+  --canvas: #f3f6f6;
+  --surface: #ffffff;
+  --raised: #e8efef;
+  --line: #d5dfdf;
+  --line-strong: #738888;
+  --ink: #13262a;
+  --muted: #435a5f;
+  --subtle: #586e73;
+  --accent: #0f6b66;
+  --accent-hover: #0b5551;
+  --on-accent: #ffffff;
+  --accent-soft: #d8ecea;
+  --accent-ink: #0b544f;
+  --danger: #b3261e;
+  --danger-soft: #fbe9e7;
+  --warn: #7a4b00;
+  --warn-soft: #fbf0d9;
+  --ok: #1d6b3a;
+  --shadow: 19 38 42;
+  --shadow-strength: 0.1;
+  --page-dim: 1;
 }
 
-html,
-body,
-#root {
-  height: 100%;
+[data-theme='sage'] {
+  color-scheme: light;
+  --canvas: #e3e9dc;
+  --surface: #f1f4ec;
+  --raised: #d8e0ce;
+  --line: #c5d0ba;
+  --line-strong: #6c7c61;
+  --ink: #1f2b1c;
+  --muted: #42513c;
+  --subtle: #4f5f48;
+  --accent: #6a3558;
+  --accent-hover: #552a47;
+  --on-accent: #fdf7fb;
+  --accent-soft: #e6d8df;
+  --accent-ink: #5a2c4b;
+  --danger: #a3271f;
+  --danger-soft: #f0dad4;
+  --warn: #6b4700;
+  --warn-soft: #ece2bf;
+  --ok: #27603a;
+  --shadow: 31 43 28;
+  --shadow-strength: 0.12;
+  --page-dim: 0.97;
 }
 
-body {
-  margin: 0;
-  @apply bg-slate-50 text-slate-900 antialiased;
+[data-theme='lamplight'] {
+  color-scheme: dark;
+  --canvas: #1e1a16;
+  --surface: #28231e;
+  --raised: #362f28;
+  --line: #40382f;
+  --line-strong: #8a7a68;
+  --ink: #ece2d4;
+  --muted: #c3b5a2;
+  --subtle: #ab9d8a;
+  --accent: #e2ab5f;
+  --accent-hover: #edbd7a;
+  --on-accent: #2a1c08;
+  --accent-soft: #45351f;
+  --accent-ink: #f0c88e;
+  --danger: #f2a093;
+  --danger-soft: #45241f;
+  --warn: #ecc46a;
+  --warn-soft: #3f321a;
+  --ok: #a5c98a;
+  --shadow: 0 0 0;
+  --shadow-strength: 0.4;
+  --page-dim: 0.86;
 }
 
-/* Respect users who prefer reduced motion. */
+[data-theme='midnight'] {
+  color-scheme: dark;
+  --canvas: #111a27;
+  --surface: #192535;
+  --raised: #24344a;
+  --line: #2c3d54;
+  --line-strong: #6b83a3;
+  --ink: #dde6f1;
+  --muted: #aabbd0;
+  --subtle: #92a6be;
+  --accent: #7cc5d3;
+  --accent-hover: #97d4e0;
+  --on-accent: #08222a;
+  --accent-soft: #1d3f4e;
+  --accent-ink: #a6dde8;
+  --danger: #f5a3a0;
+  --danger-soft: #43232d;
+  --warn: #e9c77a;
+  --warn-soft: #3a3322;
+  --ok: #8fd0a4;
+  --shadow: 0 0 0;
+  --shadow-strength: 0.4;
+  --page-dim: 0.88;
+}
+
+@theme inline {
+  --font-sans: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
+
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-on-accent: var(--on-accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-ok: var(--ok);
+
+  --shadow-sheet: 0 1px 2px rgb(var(--shadow) / var(--shadow-strength));
+  --shadow-lift:
+    0 2px 4px rgb(var(--shadow) / var(--shadow-strength)),
+    0 10px 24px -6px rgb(var(--shadow) / calc(var(--shadow-strength) * 1.8));
+
+  --ease-settle: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --animate-appear: appear 180ms ease-out backwards;
+  --animate-waiting: waiting 1.8s ease-in-out infinite;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    @apply bg-canvas text-ink antialiased;
+  }
+
+  /* Tailwind v4 resets buttons to the default cursor. */
+  button:not(:disabled),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  /* One focus style everywhere: offset from the control, so it shows on any fill. */
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+}
+
+@layer components {
+  .field {
+    @apply min-h-11 rounded-lg border border-line-strong bg-surface px-3 text-base text-ink placeholder:text-subtle disabled:opacity-60 sm:text-sm;
+  }
+
+  .icon-button {
+    @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 hover:bg-raised hover:text-ink;
+  }
+
+  .link {
+    @apply font-semibold text-accent underline decoration-1 underline-offset-4 hover:text-accent-hover hover:decoration-2;
+  }
+
+  /* PDF pages stay true to colour; dark themes only take the glare off them. */
+  .page-image {
+    filter: brightness(var(--page-dim));
+  }
+
+  .range {
+    @apply h-11 w-full cursor-pointer appearance-none bg-transparent disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  .range::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 3px;
+    background: linear-gradient(
+      to right,
+      var(--accent) var(--fill, 50%),
+      var(--line) var(--fill, 50%)
+    );
+  }
+  .range::-webkit-slider-thumb {
+    appearance: none;
+    width: 20px;
+    height: 20px;
+    margin-top: -7px;
+    border: 3px solid var(--surface);
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 1px var(--line-strong);
+  }
+  .range::-moz-range-track {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--line);
+  }
+  .range::-moz-range-progress {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--accent);
+  }
+  .range::-moz-range-thumb {
+    box-sizing: border-box;
+    width: 20px;
+    height: 20px;
+    border: 3px solid var(--surface);
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 1px var(--line-strong);
+  }
+
+  .scroll-strip {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .scroll-strip::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/*
+ * Tool glyphs. Each one is a few sheets of paper that act out the tool's job
+ * when its card or link is hovered or focused, then return when it is left.
+ */
+.glyph :is(.a, .b, .c) {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    transform 360ms var(--ease-settle),
+    opacity 240ms ease-out;
+}
+.glyph-merge .a {
+  --act: translate(6px, 3px);
+}
+.glyph-merge .b {
+  --act: translate(-6px, -3px);
+}
+.glyph-split .a {
+  --act: translate(-1px, -2px) rotate(-7deg);
+}
+.glyph-split .b {
+  --act: translate(1px, 2px) rotate(5deg);
+}
+.glyph-compress .a {
+  --act: scaleY(0.62);
+}
+.glyph-compress .b {
+  --act: translateY(5px);
+}
+.glyph-compress .c {
+  --act: translateY(-5px);
+}
+.glyph-rotate .a {
+  --act: rotate(90deg);
+}
+.glyph-images-to-pdf .a {
+  --act: translate(13px, -6px) scale(0.62);
+}
+.glyph-pdf-to-png .a {
+  --act: translate(3px, 3px);
+}
+.glyph-ocr .a {
+  --act: translateY(26px);
+}
+.glyph-ocr .b {
+  opacity: 0.4;
+}
+:is(a, button):is(:hover, :focus-visible) .glyph :is(.a, .b, .c),
+.dropzone[data-dragging='true'] .glyph :is(.a, .b, .c) {
+  transform: var(--act, none);
+  opacity: 1;
+}
+
+.dropzone .tray-arrow {
+  transition: transform 240ms var(--ease-settle);
+}
+.dropzone:hover .tray-arrow {
+  transform: translateY(2px);
+}
+.dropzone[data-dragging='true'] .tray-arrow {
+  transform: translateY(5px);
+}
+
+/* The home illustration plays once: loose sheets settle into a stack inside the device. */
+.settle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: settle 760ms var(--ease-settle) backwards;
+}
+
+@keyframes settle {
+  from {
+    transform: var(--from);
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes waiting {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Theme changes cross-fade as one picture instead of animating every element. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 220ms;
+}
+
+/*
+ * Reduced motion: nothing moves or spins. Colour and opacity changes stay,
+ * and work in progress is shown by a slow fade so it never looks frozen.
+ */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
+  .glyph :is(.a, .b, .c),
+  .dropzone .tray-arrow,
+  .turn {
+    transition: none !important;
+  }
+  .settle {
+    animation: none;
+  }
+  .animate-spin {
+    animation: waiting 2.4s ease-in-out infinite;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
   }
 }

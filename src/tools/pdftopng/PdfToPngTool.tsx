@@ -1,20 +1,19 @@
 import { useMemo, useState } from 'react';
 import FileDropzone from '../../components/FileDropzone';
 import Button from '../../components/Button';
-import Spinner from '../../components/Spinner';
+import FileBar from '../../components/FileBar';
+import LoadingLine from '../../components/LoadingLine';
+import Notice from '../../components/Notice';
+import ProgressBar from '../../components/ProgressBar';
 import ToolShell from '../../components/ToolShell';
-import { loadPdf } from '../../lib/pdfjs';
-import { readPdfFile, userMessage } from '../../lib/limits';
+import { rereadFile } from '../../lib/limits';
 import { parseRanges, rangesToIndices, type PageRange } from '../../lib/split';
 import { pdfPagesToPng } from '../../lib/pdfToPng';
-import { downloadBlob, swapExt } from '../../lib/download';
+import { downloadBlob } from '../../lib/download';
+import { plural } from '../../lib/format';
 import { zipFiles } from '../../lib/zip';
-
-interface Loaded {
-  name: string;
-  bytes: Uint8Array;
-  pageCount: number;
-}
+import { useJob } from '../useJob';
+import { useOpenPdf } from '../useOpenPdf';
 
 const SCALES = [
   { label: 'Screen (1×)', value: 1 },
@@ -23,13 +22,13 @@ const SCALES = [
 ];
 
 export default function PdfToPngTool() {
-  const [doc, setDoc] = useState<Loaded | null>(null);
-  const [loading, setLoading] = useState(false);
   const [rangeText, setRangeText] = useState('');
   const [scale, setScale] = useState(2);
-  const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { doc, loading, error, setError, open, close } = useOpenPdf({
+    onOpen: (pageCount) => setRangeText(`1-${pageCount}`),
+  });
+  const { busy, run } = useJob(setError);
 
   const parsed = useMemo<
     { ok: true; ranges: PageRange[]; indices: number[] } | { ok: false; message: string } | null
@@ -43,162 +42,117 @@ export default function PdfToPngTool() {
     }
   }, [doc, rangeText]);
 
-  async function onFiles(files: File[]) {
-    const file = files.find((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
-    if (!file) {
-      setError('Please choose a PDF file.');
-      return;
-    }
-    setError(null);
-    setLoading(true);
-    setDoc(null);
-    try {
-      const bytes = await readPdfFile(file);
-      const pdf = await loadPdf(bytes);
-      setDoc({ name: file.name, bytes, pageCount: pdf.numPages });
-      setRangeText(`1-${pdf.numPages}`);
-      pdf.destroy();
-    } catch (e) {
-      setError(userMessage(e, 'Could not open that PDF. Is it valid and unencrypted?'));
-    } finally {
-      setLoading(false);
-    }
-  }
-
   async function handleExport() {
     if (!doc || !parsed?.ok) return;
-    setBusy(true);
-    setError(null);
+    const { file } = doc;
     setProgress({ done: 0, total: parsed.indices.length });
-    try {
-      const rendered = await pdfPagesToPng(doc.bytes, parsed.indices, scale, (done, total) =>
-        setProgress({ done, total }),
+    await run(async (signal) => {
+      const rendered = await pdfPagesToPng(
+        await rereadFile(file),
+        parsed.indices,
+        scale,
+        (done, total) => setProgress({ done, total }),
+        signal,
       );
-      const base = doc.name.replace(/\.pdf$/i, '');
+      const base = file.name.replace(/\.pdf$/i, '');
       if (rendered.length === 1) {
-        downloadBlob(rendered[0].blob, swapExt(`${base}-p${rendered[0].index + 1}.pdf`, 'png'));
-      } else {
-        const entries = rendered.map((r) => ({
+        signal.throwIfAborted();
+        downloadBlob(rendered[0].blob, `${base}-p${rendered[0].index + 1}.png`);
+        return;
+      }
+      const zip = await zipFiles(
+        rendered.map((r) => ({
           name: `${base}-p${String(r.index + 1).padStart(3, '0')}.png`,
           data: r.blob,
-        }));
-        downloadBlob(await zipFiles(entries), `${base}-png.zip`);
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Export failed.');
-    } finally {
-      setBusy(false);
-      setProgress(null);
-    }
+        })),
+      );
+      signal.throwIfAborted();
+      downloadBlob(zip, `${base}-png.zip`);
+    }, 'The pages could not be exported. The PDF may be damaged.');
+    setProgress(null);
   }
 
-  const pct = progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
-
   return (
-    <ToolShell toolId="pdf-to-png">
+    <ToolShell toolId="pdf-to-png" narrow>
       {!doc && (
         <FileDropzone
           accept="application/pdf"
           multiple={false}
-          onFiles={onFiles}
-          label="Drop a PDF to export as PNG"
-          hint="or click to browse"
+          onFiles={open}
+          label="Drop a PDF to export"
         />
       )}
 
-      {loading && (
-        <p className="inline-flex items-center gap-2 text-sm text-brand-700">
-          <Spinner className="h-4 w-4" /> Opening PDF…
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
+      {loading && <LoadingLine>Opening PDF…</LoadingLine>}
+      {error && <Notice tone="error">{error}</Notice>}
 
       {doc && (
-        <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-slate-600">
-              <span className="font-medium text-slate-800">{doc.name}</span> · {doc.pageCount} pages
-            </p>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                setDoc(null);
-                setRangeText('');
-              }}
-            >
+        <div className="space-y-6 rounded-xl border border-line bg-surface p-4 sm:p-6">
+          <FileBar name={doc.file.name} detail={plural(doc.pageCount, 'page')}>
+            <Button variant="ghost" disabled={busy} onClick={close}>
               Choose another file
             </Button>
-          </div>
+          </FileBar>
 
-          <div className="flex flex-wrap items-end gap-4">
-            <div>
-              <label htmlFor="png-ranges" className="block text-sm font-medium text-slate-700">
-                Pages
-              </label>
-              <input
-                id="png-ranges"
-                type="text"
-                value={rangeText}
-                onChange={(e) => setRangeText(e.target.value)}
-                placeholder="e.g. 1-3, 5"
-                className="mt-1 w-48 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200"
-              />
-            </div>
-            <div>
-              <label htmlFor="png-scale" className="block text-sm font-medium text-slate-700">
-                Resolution
-              </label>
-              <select
-                id="png-scale"
-                value={scale}
-                onChange={(e) => setScale(Number(e.target.value))}
-                className="mt-1 rounded-lg border border-slate-300 px-2 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200"
-              >
-                {SCALES.map((s) => (
-                  <option key={s.value} value={s.value}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <Button onClick={handleExport} disabled={busy || !parsed?.ok}>
-              {busy ? <Spinner className="h-4 w-4" /> : null}
-              Export PNG
-            </Button>
-          </div>
-
-          {parsed && !parsed.ok && (
-            <p role="alert" className="text-sm text-red-600">
-              {parsed.message}
-            </p>
-          )}
-          {parsed?.ok && !busy && (
-            <p className="text-sm text-slate-600">
-              {parsed.indices.length} page{parsed.indices.length === 1 ? '' : 's'} →{' '}
-              {parsed.indices.length === 1 ? 'one PNG' : 'a .zip of PNGs'}.
-            </p>
-          )}
-
-          {progress && (
-            <div aria-live="polite">
-              <div className="mb-1 text-sm text-slate-600">
-                Rendering page {progress.done} of {progress.total}…
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                <div
-                  className="h-full rounded-full bg-brand-600 transition-all"
-                  style={{ width: `${pct}%` }}
-                  role="progressbar"
-                  aria-valuenow={pct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
+          <div>
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-full sm:w-auto sm:flex-1">
+                <label htmlFor="png-ranges" className="mb-2 block text-sm font-semibold">
+                  Pages
+                </label>
+                <input
+                  id="png-ranges"
+                  type="text"
+                  value={rangeText}
+                  onChange={(e) => setRangeText(e.target.value)}
+                  placeholder="1-3, 5"
+                  autoComplete="off"
+                  disabled={busy}
+                  aria-describedby="png-status"
+                  aria-invalid={parsed?.ok === false}
+                  className="field w-full"
                 />
               </div>
+              <div>
+                <label htmlFor="png-scale" className="mb-2 block text-sm font-semibold">
+                  Resolution
+                </label>
+                <select
+                  id="png-scale"
+                  value={scale}
+                  onChange={(e) => setScale(Number(e.target.value))}
+                  disabled={busy}
+                  className="field"
+                >
+                  {SCALES.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <Button onClick={handleExport} busy={busy} disabled={busy || !parsed?.ok}>
+                Export PNG
+              </Button>
             </div>
+            <p
+              id="png-status"
+              role="status"
+              className={`mt-3 min-h-5 text-sm ${parsed?.ok === false ? 'text-danger' : 'text-muted'}`}
+            >
+              {parsed?.ok === false && parsed.message}
+              {parsed?.ok &&
+                (parsed.indices.length === 1
+                  ? '1 page, saved as a PNG.'
+                  : `${parsed.indices.length} pages, saved as PNGs in a ZIP.`)}
+            </p>
+          </div>
+
+          {progress && (
+            <ProgressBar
+              label={`Rendering page ${Math.min(progress.done + 1, progress.total)} of ${progress.total}`}
+              value={progress.done / progress.total}
+            />
           )}
         </div>
       )}

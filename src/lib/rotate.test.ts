@@ -1,6 +1,7 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { PDFDocument, degrees } from 'pdf-lib';
-import { normalizeAngle, rotatePages, rotateAll } from './rotate';
+import { normalizeAngle, rotatePages } from './rotate';
 import { MAX_INPUT_BYTES, MAX_PAGE_COUNT, ResourceLimitError } from './limits';
 
 async function makePdf(n: number, initialRotation = 0): Promise<Uint8Array> {
@@ -47,25 +48,15 @@ describe('rotatePages', () => {
   });
 });
 
-describe('rotateAll', () => {
-  it('rotates every page by the same delta', async () => {
-    const pdf = await makePdf(3);
-    const out = await rotateAll(pdf, 90);
-    expect(await anglesOf(out)).toEqual([90, 90, 90]);
-  });
-});
-
 describe('rotate resource limits', () => {
   it('rejects oversized input before parsing it', async () => {
     const pdf = withByteLength(await makePdf(1), MAX_INPUT_BYTES + 1);
     await expect(rotatePages(pdf, new Map())).rejects.toBeInstanceOf(ResourceLimitError);
-    await expect(rotateAll(pdf, 90)).rejects.toBeInstanceOf(ResourceLimitError);
   });
 
   it('rejects documents over the page limit', async () => {
     const pdf = await makePdf(MAX_PAGE_COUNT + 1);
     await expect(rotatePages(pdf, new Map())).rejects.toBeInstanceOf(ResourceLimitError);
-    await expect(rotateAll(pdf, 90)).rejects.toBeInstanceOf(ResourceLimitError);
   });
 });
 

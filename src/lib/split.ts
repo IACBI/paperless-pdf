@@ -1,5 +1,6 @@
 import { PDFDocument } from 'pdf-lib';
-import { assertInputSize, assertPageCount } from './limits';
+import { MAX_TOTAL_PAGES, ResourceLimitError, UserFacingError } from './limits';
+import { loadForEditing } from './pdfLib';
 
 /** An inclusive 1-based page range. */
 export interface PageRange {
@@ -20,6 +21,14 @@ export interface PageRange {
  * @throws if a token is malformed or refers to pages outside 1..pageCount.
  */
 export function parseRanges(input: string, pageCount: number): PageRange[] {
+  return mergeRanges(parseRangeList(input, pageCount));
+}
+
+/**
+ * Like {@link parseRanges}, but keeps each range as typed and in that order, so
+ * "1-5, 6-10" stays two parts when splitting. Exact repeats are dropped.
+ */
+export function parseRangeList(input: string, pageCount: number): PageRange[] {
   if (pageCount < 1) throw new Error('parseRanges: pageCount must be >= 1');
 
   const tokens = input
@@ -33,7 +42,7 @@ export function parseRanges(input: string, pageCount: number): PageRange[] {
 
   for (const token of tokens) {
     const m = token.match(/^(\d+)?\s*-\s*(\d+)?$/) ?? token.match(/^(\d+)$/);
-    if (!m) throw new Error(`"${token}" is not a valid page or range.`);
+    if (!m || token === '-') throw new Error(`"${token}" is not a valid page or range.`);
 
     let start: number;
     let end: number;
@@ -51,10 +60,10 @@ export function parseRanges(input: string, pageCount: number): PageRange[] {
     }
     if (start > end) throw new Error(`"${token}" has its start after its end.`);
 
-    ranges.push({ start, end });
+    if (!ranges.some((r) => r.start === start && r.end === end)) ranges.push({ start, end });
   }
 
-  return mergeRanges(ranges);
+  return ranges;
 }
 
 /** Sort and coalesce overlapping/adjacent ranges. */
@@ -91,16 +100,25 @@ export async function splitByRanges(
 ): Promise<Uint8Array[]> {
   if (ranges.length === 0) throw new Error('splitByRanges: no ranges provided');
 
-  assertInputSize(bytes.byteLength);
-  const src = await PDFDocument.load(bytes);
+  const src = await loadForEditing(bytes);
   const pageCount = src.getPageCount();
-  assertPageCount(pageCount);
 
-  const outputs: Uint8Array[] = [];
+  let totalPages = 0;
   for (const { start, end } of ranges) {
     if (start < 1 || end > pageCount || start > end) {
       throw new Error(`Range ${start}-${end} is invalid for a ${pageCount}-page document.`);
     }
+    totalPages += end - start + 1;
+  }
+  // Ranges may overlap, so a short input can ask for far more pages than the file has.
+  if (totalPages > MAX_TOTAL_PAGES) {
+    throw new ResourceLimitError(
+      `These ranges add up to ${totalPages} pages; the limit for one job is ${MAX_TOTAL_PAGES}. Split in smaller steps.`,
+    );
+  }
+
+  const outputs: Uint8Array[] = [];
+  for (const { start, end } of ranges) {
     const indices = Array.from({ length: end - start + 1 }, (_, i) => start - 1 + i);
     const out = await PDFDocument.create();
     const copied = await out.copyPages(src, indices);
@@ -118,11 +136,9 @@ export async function extractPages(
   bytes: Uint8Array,
   ranges: PageRange[],
 ): Promise<Uint8Array> {
-  assertInputSize(bytes.byteLength);
-  const src = await PDFDocument.load(bytes);
-  assertPageCount(src.getPageCount());
+  const src = await loadForEditing(bytes);
   const indices = rangesToIndices(ranges).filter((i) => i < src.getPageCount());
-  if (indices.length === 0) throw new Error('No pages selected.');
+  if (indices.length === 0) throw new UserFacingError('No pages selected.');
   const out = await PDFDocument.create();
   const copied = await out.copyPages(src, indices);
   copied.forEach((p) => out.addPage(p));

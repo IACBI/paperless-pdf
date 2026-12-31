@@ -1,5 +1,5 @@
-import { PDFDocument, degrees } from 'pdf-lib';
-import { assertInputSize, assertPageCount } from './limits';
+import { degrees } from 'pdf-lib';
+import { loadForEditing } from './pdfLib';
 
 /** Normalize any degree value to one of 0/90/180/270. */
 export function normalizeAngle(deg: number): number {
@@ -15,9 +15,7 @@ export async function rotatePages(
   bytes: Uint8Array,
   deltaByIndex: Map<number, number>,
 ): Promise<Uint8Array> {
-  assertInputSize(bytes.byteLength);
-  const doc = await PDFDocument.load(bytes);
-  assertPageCount(doc.getPageCount());
+  const doc = await loadForEditing(bytes);
   const pages = doc.getPages();
 
   for (const [index, delta] of deltaByIndex) {
@@ -27,16 +25,5 @@ export async function rotatePages(
     page.setRotation(degrees(normalizeAngle(current + delta)));
   }
 
-  return doc.save();
-}
-
-/** Rotate every page by the same delta. Convenience wrapper. */
-export async function rotateAll(bytes: Uint8Array, delta: number): Promise<Uint8Array> {
-  assertInputSize(bytes.byteLength);
-  const doc = await PDFDocument.load(bytes);
-  assertPageCount(doc.getPageCount());
-  for (const page of doc.getPages()) {
-    page.setRotation(degrees(normalizeAngle(page.getRotation().angle + delta)));
-  }
   return doc.save();
 }

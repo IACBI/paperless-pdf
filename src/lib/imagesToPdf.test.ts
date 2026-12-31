@@ -1,6 +1,14 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
-import { imagesToPdf, detectFormat, pngDimensions, type ImageInput } from './imagesToPdf';
+import {
+  detectFormat,
+  imagesToPdf,
+  inspectImage,
+  pngDimensions,
+  readJpegHeader,
+  type ImageInput,
+} from './imagesToPdf';
 import { MAX_IMAGE_BYTES, MAX_IMAGE_COUNT, ResourceLimitError } from './limits';
 
 // A real 1x1 transparent PNG, decoded from base64.
@@ -124,5 +132,62 @@ describe('pngDimensions', () => {
     await expect(imagesToPdf([{ bytes, format: 'png' }])).rejects.toBeInstanceOf(
       ResourceLimitError,
     );
+  });
+});
+
+/** {@link jpegHeader} with an EXIF segment that carries only the Orientation tag. */
+function rotatedJpeg(width: number, height: number, orientation: number): Uint8Array {
+  const exif = [0x45, 0x78, 0x69, 0x66, 0, 0]; // "Exif\0\0"
+  const tiff = [0x4d, 0x4d, 0, 42, 0, 0, 0, 8]; // big-endian, first directory at 8
+  const entry = [0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0];
+  const body = [...exif, ...tiff, ...entry];
+  const jpeg = jpegHeader(width, height);
+  return new Uint8Array([
+    ...jpeg.subarray(0, 2),
+    0xff,
+    0xe1,
+    0,
+    body.length + 2,
+    ...body,
+    ...jpeg.subarray(2),
+  ]);
+}
+
+describe('EXIF orientation', () => {
+  it('reads the size and orientation from the header', () => {
+    expect(readJpegHeader(jpegHeader(300, 200))).toEqual({
+      width: 300,
+      height: 200,
+      orientation: 1,
+    });
+    expect(readJpegHeader(rotatedJpeg(300, 200, 6))?.orientation).toBe(6);
+  });
+
+  it('ignores an orientation outside 1 to 8 and survives a cut-off header', () => {
+    expect(readJpegHeader(rotatedJpeg(300, 200, 9))?.orientation).toBe(1);
+    const cut = rotatedJpeg(300, 200, 6);
+    for (let end = 2; end < cut.length - 12; end++) {
+      expect(readJpegHeader(cut.subarray(0, end))).toBeNull();
+    }
+  });
+
+  it('gives a photo taken sideways an upright page', async () => {
+    const out = await imagesToPdf([{ bytes: rotatedJpeg(300, 200, 6), format: 'jpg' }]);
+    const page = (await PDFDocument.load(out)).getPage(0);
+    expect([page.getWidth(), page.getHeight()]).toEqual([200, 300]);
+  });
+});
+
+describe('inspectImage', () => {
+  it('refuses an animated PNG before decoding its frames', () => {
+    const png = pngBytes();
+    const animation = [0, 0, 0, 8, 0x61, 0x63, 0x54, 0x4c, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    const animated = new Uint8Array([...png.subarray(0, 33), ...animation, ...png.subarray(33)]);
+    expect(() => inspectImage(png, 'png')).not.toThrow();
+    expect(() => inspectImage(animated, 'png')).toThrow(/animated/i);
+  });
+
+  it('refuses a JPEG whose header declares too many pixels', () => {
+    expect(() => inspectImage(jpegHeader(65535, 65535), 'jpg')).toThrow(ResourceLimitError);
   });
 });

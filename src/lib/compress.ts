@@ -1,5 +1,5 @@
 import { PDFDocument } from 'pdf-lib';
-import { loadPdf, renderPageToCanvas, canvasToBlob } from './pdfjs';
+import { canvasToBlob, loadPdf, releaseCanvas, renderPageToCanvas } from './pdfjs';
 
 export interface CompressOptions {
   /** Target raster resolution in DPI (72 = original points, 150 ≈ good screen). */
@@ -17,12 +17,14 @@ export interface CompressOptions {
  *
  * Each output page keeps the original page's dimensions (in points); only the
  * raster resolution changes. Runs on the main thread, yielding between pages,
- * and reports progress via `onProgress`.
+ * and reports progress via `onProgress`. Aborting `signal` stops before the
+ * next page. `bytes` is consumed (see loadPdf).
  */
 export async function compressPdf(
   bytes: Uint8Array,
   options: CompressOptions,
   onProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const { dpi, quality } = options;
   if (dpi <= 0) throw new Error('compressPdf: dpi must be positive');
@@ -35,14 +37,18 @@ export async function compressPdf(
     const total = src.numPages;
 
     for (let i = 0; i < total; i++) {
+      signal?.throwIfAborted();
       const canvas = await renderPageToCanvas(src, i + 1, scale);
-      const blob = await canvasToBlob(canvas, 'image/jpeg', quality);
-      const jpg = new Uint8Array(await blob.arrayBuffer());
-      const image = await out.embedJpg(jpg);
-
       // Convert raster pixels back to PDF points so the page keeps its size.
       const widthPt = canvas.width / scale;
       const heightPt = canvas.height / scale;
+      let blob: Blob;
+      try {
+        blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+      } finally {
+        releaseCanvas(canvas);
+      }
+      const image = await out.embedJpg(new Uint8Array(await blob.arrayBuffer()));
       const page = out.addPage([widthPt, heightPt]);
       page.drawImage(image, { x: 0, y: 0, width: widthPt, height: heightPt });
 

@@ -3,16 +3,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import RotateTool from './RotateTool';
 import { ResourceLimitError } from '../../lib/limits';
 
-const { loadPdf, renderPageToDataUrl } = vi.hoisted(() => ({
+const { loadPdf, rotatePages, downloadBlob } = vi.hoisted(() => ({
   loadPdf: vi.fn<(bytes: Uint8Array) => Promise<unknown>>(),
-  renderPageToDataUrl: vi.fn<(doc: unknown, page: number, scale?: number) => Promise<string>>(),
+  rotatePages: vi.fn<(bytes: Uint8Array, deltas: Map<number, number>) => Promise<Uint8Array>>(),
+  downloadBlob: vi.fn(),
 }));
 
-vi.mock('../../lib/pdfjs', () => ({ loadPdf, renderPageToDataUrl }));
+vi.mock('../../lib/pdfjs', () => ({ loadPdf }));
+vi.mock('../../lib/rotate', async (original) => ({
+  ...(await original<typeof import('../../lib/rotate')>()),
+  rotatePages,
+}));
+vi.mock('../../lib/download', () => ({ downloadBlob, addSuffix: (name: string) => name }));
+vi.mock('../../components/PageThumbnail', () => ({ default: () => null }));
 
 beforeEach(() => {
   loadPdf.mockReset();
-  renderPageToDataUrl.mockReset();
+  rotatePages.mockReset();
+  downloadBlob.mockReset();
 });
 
 function deferred<T>() {
@@ -37,18 +45,13 @@ function drop(container: HTMLElement, file: File) {
 }
 
 describe('RotateTool document lifecycle', () => {
-  it('destroys the document and resets to the dropzone when a page fails to render', async () => {
-    const doc = fakeDoc(2);
-    loadPdf.mockResolvedValue(doc);
-    renderPageToDataUrl.mockRejectedValue(
-      new ResourceLimitError('This page has an invalid size and cannot be rendered.'),
-    );
+  it('shows the error and keeps no document when loading fails', async () => {
+    loadPdf.mockRejectedValue(new ResourceLimitError('The PDF has 5000 pages; the limit is 1000.'));
 
     const { container } = render(<RotateTool />);
-    drop(container, pdfFile('broken.pdf'));
+    drop(container, pdfFile('big.pdf'));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('invalid size');
-    expect(doc.destroy).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('alert')).toHaveTextContent('5000 pages');
     expect(screen.getByText('Drop a PDF to rotate')).toBeInTheDocument();
   });
 
@@ -65,24 +68,18 @@ describe('RotateTool document lifecycle', () => {
     await act(async () => load.resolve(doc));
 
     expect(doc.destroy).toHaveBeenCalledTimes(1);
-    expect(renderPageToDataUrl).not.toHaveBeenCalled();
   });
 
-  it('stops rendering thumbnails and releases the document on unmount mid-loop', async () => {
+  it('keeps the document open for thumbnails and releases it on unmount', async () => {
     const doc = fakeDoc(3);
     loadPdf.mockResolvedValue(doc);
-    const thumb = deferred<string>();
-    renderPageToDataUrl.mockReturnValue(thumb.promise);
 
     const { container, unmount } = render(<RotateTool />);
     drop(container, pdfFile('a.pdf'));
-    await waitFor(() => expect(renderPageToDataUrl).toHaveBeenCalledTimes(1));
+    await screen.findByText('a.pdf');
+    expect(doc.destroy).not.toHaveBeenCalled();
 
     unmount();
-    await act(async () => thumb.resolve('data:image/png;base64,AAAA'));
-    await act(async () => {});
-
-    expect(renderPageToDataUrl).toHaveBeenCalledTimes(1);
     expect(doc.destroy).toHaveBeenCalledTimes(1);
   });
 
@@ -90,7 +87,6 @@ describe('RotateTool document lifecycle', () => {
     const a = deferred<unknown>();
     const b = deferred<unknown>();
     loadPdf.mockImplementationOnce(() => a.promise).mockImplementationOnce(() => b.promise);
-    renderPageToDataUrl.mockResolvedValue('data:image/png;base64,AAAA');
     const docA = fakeDoc(1);
     const docB = fakeDoc(1);
 
@@ -102,12 +98,45 @@ describe('RotateTool document lifecycle', () => {
 
     await act(async () => b.resolve(docB));
     await screen.findByText('b.pdf');
-    expect(docB.destroy).toHaveBeenCalledTimes(1);
 
     await act(async () => a.resolve(docA));
     expect(docA.destroy).toHaveBeenCalledTimes(1);
+    expect(docB.destroy).not.toHaveBeenCalled();
     expect(screen.getByText('b.pdf')).toBeInTheDocument();
     expect(screen.queryByText('a.pdf')).toBeNull();
     expect(screen.queryByText(/Opening PDF/)).toBeNull();
+  });
+});
+
+describe('RotateTool angles', () => {
+  async function openDoc(pages: number) {
+    loadPdf.mockResolvedValue(fakeDoc(pages));
+    rotatePages.mockResolvedValue(new Uint8Array());
+    const { container } = render(<RotateTool />);
+    drop(container, pdfFile('a.pdf'));
+    await screen.findByText('a.pdf');
+  }
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+
+  it('saves normalized angles and leaves unturned pages out', async () => {
+    await openDoc(3);
+    click('Rotate page 1 left');
+    click('Rotate page 3 right');
+    click('Rotate page 3 right');
+    click('Apply & download');
+
+    await waitFor(() => expect(downloadBlob).toHaveBeenCalled());
+    expect(rotatePages.mock.calls[0][1]).toEqual(
+      new Map([
+        [0, 270],
+        [2, 180],
+      ]),
+    );
+  });
+
+  it('counts a full turn as no change', async () => {
+    await openDoc(1);
+    for (let i = 0; i < 4; i++) click('Rotate page 1 right');
+    expect(screen.getByRole('button', { name: 'Apply & download' })).toBeDisabled();
   });
 });

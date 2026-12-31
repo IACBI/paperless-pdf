@@ -17,7 +17,7 @@ test('home shows the privacy promise and the toolkit', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByText(/your files never leave this device/i)).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Merge PDFs' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'OCR (make searchable)' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Make searchable (OCR)' })).toBeVisible();
 });
 
 test('merge: combines two PDFs into one (2 + 3 = 5 pages)', async ({ page }) => {

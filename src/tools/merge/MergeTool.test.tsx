@@ -131,3 +131,44 @@ describe('MergeTool document lifecycle', () => {
     expect(sources[0]).toBeInstanceOf(Uint8Array);
   });
 });
+
+describe('MergeTool page removal', () => {
+  it('releases a file with its last page and leaves it out of the merge', async () => {
+    const docA = fakeDoc(1);
+    const docB = fakeDoc(1);
+    loadPdf.mockResolvedValueOnce(docA).mockResolvedValueOnce(docB);
+    mergePdfs.mockResolvedValue(new Uint8Array([1]));
+    const a = pdfFile('a.pdf');
+
+    const { container } = render(<MergeTool />);
+    drop(container, [a.file, pdfFile('b.pdf').file]);
+    await screen.findByText(/2 pages from 2 files/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete page 1 from a.pdf' }));
+    expect(docA.destroy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/1 page from 1 file/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete page 1 from b.pdf' })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Merge & download' }));
+    await waitFor(() => expect(downloadBlob).toHaveBeenCalled());
+    expect(a.arrayBuffer).toHaveBeenCalledTimes(1);
+    expect(mergePdfs.mock.calls[0][0]).toHaveLength(1);
+    expect(mergePdfs.mock.calls[0][1]).toEqual([{ sourceIndex: 0, pageIndex: 0 }]);
+  });
+
+  it('downloads nothing when the user leaves during a merge', async () => {
+    loadPdf.mockResolvedValue(fakeDoc(1));
+    const merge = deferred<Uint8Array>();
+    mergePdfs.mockReturnValue(merge.promise);
+
+    const { container, unmount } = render(<MergeTool />);
+    drop(container, [pdfFile('a.pdf').file]);
+    await screen.findByText(/1 page from 1 file/);
+    fireEvent.click(screen.getByRole('button', { name: 'Merge & download' }));
+    await waitFor(() => expect(mergePdfs).toHaveBeenCalled());
+
+    unmount();
+    await act(async () => merge.resolve(new Uint8Array([1])));
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+});

@@ -1,6 +1,8 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import {
+  parseRangeList,
   parseRanges,
   rangesToIndices,
   splitByRanges,
@@ -54,6 +56,24 @@ describe('parseRanges', () => {
   });
 });
 
+describe('parseRangeList', () => {
+  it('keeps adjacent and overlapping ranges apart, in the order typed', () => {
+    expect(parseRangeList('6-10, 1-5, 5', 10)).toEqual<PageRange[]>([
+      { start: 6, end: 10 },
+      { start: 1, end: 5 },
+      { start: 5, end: 5 },
+    ]);
+  });
+
+  it('drops exact repeats, which would give two files the same name', () => {
+    expect(parseRangeList('1-2, 1-2', 10)).toEqual<PageRange[]>([{ start: 1, end: 2 }]);
+  });
+
+  it('rejects a lone dash', () => {
+    expect(() => parseRangeList('-', 10)).toThrow(/not a valid/i);
+  });
+});
+
 describe('rangesToIndices', () => {
   it('flattens to sorted, de-duplicated 0-based indices', () => {
     expect(rangesToIndices([{ start: 1, end: 3 }, { start: 2, end: 2 }])).toEqual([0, 1, 2]);
@@ -97,6 +117,12 @@ describe('extractPages', () => {
 });
 
 describe('split resource limits', () => {
+  it('rejects overlapping ranges that multiply the pages', async () => {
+    const pdf = await makePdf(900);
+    const ranges = [1, 2, 3].map((start) => ({ start, end: 900 }));
+    await expect(splitByRanges(pdf, ranges)).rejects.toBeInstanceOf(ResourceLimitError);
+  });
+
   it('rejects oversized input before parsing it', async () => {
     const pdf = withByteLength(await makePdf(1), MAX_INPUT_BYTES + 1);
     await expect(splitByRanges(pdf, [{ start: 1, end: 1 }])).rejects.toBeInstanceOf(ResourceLimitError);

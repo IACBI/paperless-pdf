@@ -1,121 +1,126 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import FileDropzone from '../../components/FileDropzone';
 import Button from '../../components/Button';
-import Spinner from '../../components/Spinner';
+import FileBar from '../../components/FileBar';
+import LoadingLine from '../../components/LoadingLine';
+import Notice from '../../components/Notice';
+import PageThumbnail from '../../components/PageThumbnail';
+import PageTile from '../../components/PageTile';
+import Toolbar from '../../components/Toolbar';
 import ToolShell from '../../components/ToolShell';
-import { loadPdf, renderPageToDataUrl, type PDFDocumentProxy } from '../../lib/pdfjs';
-import { readPdfFile, userMessage } from '../../lib/limits';
+import { TurnLeftIcon, TurnRightIcon } from '../../components/icons';
+import type { PDFDocumentProxy } from '../../lib/pdfjs';
+import { rereadFile } from '../../lib/limits';
 import { rotatePages, normalizeAngle } from '../../lib/rotate';
 import { downloadBlob, addSuffix } from '../../lib/download';
+import { plural } from '../../lib/format';
+import { useJob } from '../useJob';
+import { useOpenPdf } from '../useOpenPdf';
 
-interface Loaded {
-  name: string;
-  bytes: Uint8Array;
-  thumbs: (string | undefined)[];
+/**
+ * Turn a 3:4 preview in place. On its side it is scaled to fit the tile's
+ * width, so nothing is cropped.
+ */
+function previewTransform(angle: number): string {
+  return `rotate(${angle}deg) scale(${angle % 180 === 0 ? 1 : 0.75})`;
 }
 
+interface RotatePageProps {
+  pdf: PDFDocumentProxy;
+  index: number;
+  /** Running total in degrees, not normalized. */
+  turned: number;
+  disabled: boolean;
+  onRotate: (index: number, delta: number) => void;
+}
+
+// Memoized so turning one page does not re-render a thousand others.
+const RotatePage = memo(function RotatePage({
+  pdf,
+  index,
+  turned,
+  disabled,
+  onRotate,
+}: RotatePageProps) {
+  const angle = normalizeAngle(turned);
+  return (
+    <PageTile
+      preview={
+        <div className="aspect-[3/4] overflow-hidden bg-raised p-2">
+          <PageThumbnail
+            doc={pdf}
+            pageNumber={index + 1}
+            scale={0.4}
+            className="turn h-full w-full transition-transform duration-300 ease-settle"
+            style={{ transform: previewTransform(turned) }}
+          />
+        </div>
+      }
+      caption={
+        <span className="tabular-nums">
+          <span className="font-semibold text-ink">{index + 1}</span>
+          {angle !== 0 && <span className="ml-2 text-accent">{angle}°</span>}
+        </span>
+      }
+      actions={
+        <>
+          <button
+            type="button"
+            onClick={() => onRotate(index, -90)}
+            disabled={disabled}
+            className="icon-button"
+            aria-label={`Rotate page ${index + 1} left`}
+          >
+            <TurnLeftIcon />
+          </button>
+          <button
+            type="button"
+            onClick={() => onRotate(index, 90)}
+            disabled={disabled}
+            className="icon-button"
+            aria-label={`Rotate page ${index + 1} right`}
+          >
+            <TurnRightIcon />
+          </button>
+        </>
+      }
+    />
+  );
+});
+
 export default function RotateTool() {
-  const [doc, setDoc] = useState<Loaded | null>(null);
-  const [deltas, setDeltas] = useState<Record<number, number>>({});
-  const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // Bumped on unmount and on every new load, so an in-flight load that
-  // finishes late knows it has been superseded and must not touch state.
-  const disposed = useRef(false);
-  const generation = useRef(0);
+  // Running totals, not normalized: 270° then right must turn on to 360°, not spin back to 0°.
+  const [angles, setAngles] = useState<Record<number, number>>({});
+  const { doc, loading, error, setError, open, close } = useOpenPdf({
+    editable: true,
+    onOpen: () => setAngles({}),
+  });
+  const { busy, run } = useJob(setError);
 
-  useEffect(() => {
-    // StrictMode runs effects twice in development, so the flag is re-armed here.
-    disposed.current = false;
-    return () => {
-      disposed.current = true;
-    };
+  const rotateOne = useCallback((index: number, delta: number) => {
+    setAngles((prev) => ({ ...prev, [index]: (prev[index] ?? 0) + delta }));
   }, []);
-
-  async function onFiles(files: File[]) {
-    const file = files.find((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
-    if (!file) {
-      setError('Please choose a PDF file.');
-      return;
-    }
-    const current = ++generation.current;
-    const isCurrent = () => !disposed.current && generation.current === current;
-    setError(null);
-    setLoading(true);
-    setDoc(null);
-    setDeltas({});
-
-    let pdf: PDFDocumentProxy | null = null;
-    try {
-      const bytes = await readPdfFile(file);
-      if (!isCurrent()) return;
-      pdf = await loadPdf(bytes);
-      if (!isCurrent()) return;
-      const loaded = pdf;
-      const next: Loaded = {
-        name: file.name,
-        bytes,
-        thumbs: Array.from({ length: loaded.numPages }, () => undefined),
-      };
-      setDoc(next);
-      for (let p = 0; p < loaded.numPages; p++) {
-        const thumb = await renderPageToDataUrl(loaded, p + 1, 0.4);
-        if (!isCurrent()) return;
-        setDoc((cur) => {
-          if (!cur || cur.bytes !== bytes) return cur;
-          const thumbs = cur.thumbs.slice();
-          thumbs[p] = thumb;
-          return { ...cur, thumbs };
-        });
-      }
-    } catch (e) {
-      if (isCurrent()) {
-        // A partly rendered document is not usable: drop it so the dropzone returns.
-        setDoc(null);
-        setDeltas({});
-        setError(userMessage(e, 'Could not open that PDF. Is it valid and unencrypted?'));
-      }
-    } finally {
-      // Every exit path releases this load's document, including superseded ones.
-      pdf?.destroy();
-      if (isCurrent()) setLoading(false);
-    }
-  }
-
-  function rotateOne(index: number, delta: number) {
-    setDeltas((prev) => ({ ...prev, [index]: normalizeAngle((prev[index] ?? 0) + delta) }));
-  }
 
   function rotateAllBy(delta: number) {
     if (!doc) return;
-    setDeltas((prev) => {
-      const next = { ...prev };
-      for (let i = 0; i < doc.thumbs.length; i++) {
-        next[i] = normalizeAngle((prev[i] ?? 0) + delta);
-      }
-      return next;
-    });
+    setAngles((prev) =>
+      Object.fromEntries(
+        Array.from({ length: doc.pageCount }, (_, i) => [i, (prev[i] ?? 0) + delta]),
+      ),
+    );
   }
 
-  const hasChanges = doc ? Object.values(deltas).some((d) => d % 360 !== 0) : false;
+  const changed = Object.entries(angles).filter(([, angle]) => normalizeAngle(angle) !== 0);
 
-  async function handleApply() {
+  function handleApply() {
     if (!doc) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const map = new Map<number, number>();
-      for (const [k, v] of Object.entries(deltas)) {
-        if (v % 360 !== 0) map.set(Number(k), v);
-      }
-      const bytes = await rotatePages(doc.bytes, map);
-      downloadBlob(bytes, addSuffix(doc.name, '-rotated'));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Rotate failed.');
-    } finally {
-      setBusy(false);
-    }
+    const { file } = doc;
+    const deltas = new Map(changed.map(([i, angle]) => [Number(i), normalizeAngle(angle)]));
+    return run(async (signal) => {
+      const bytes = await rotatePages(await rereadFile(file), deltas);
+      signal.throwIfAborted();
+      downloadBlob(bytes, addSuffix(file.name, '-rotated'));
+    }, 'The pages could not be rotated. The PDF may be damaged.');
   }
 
   return (
@@ -124,93 +129,53 @@ export default function RotateTool() {
         <FileDropzone
           accept="application/pdf"
           multiple={false}
-          onFiles={onFiles}
+          onFiles={open}
           label="Drop a PDF to rotate"
-          hint="or click to browse"
         />
       )}
 
-      {loading && (
-        <p className="inline-flex items-center gap-2 text-sm text-brand-700">
-          <Spinner className="h-4 w-4" /> Opening PDF…
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
+      {loading && <LoadingLine>Opening PDF…</LoadingLine>}
+      {error && <Notice tone="error">{error}</Notice>}
 
       {doc && (
-        <div className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-slate-600">
-              <span className="font-medium text-slate-800">{doc.name}</span> · {doc.thumbs.length}{' '}
-              pages
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" onClick={() => rotateAllBy(-90)}>
-                ⟲ Rotate all left
+        <>
+          <Toolbar>
+            <FileBar
+              name={doc.file.name}
+              detail={
+                changed.length > 0
+                  ? `${changed.length} of ${plural(doc.pageCount, 'page')} turned`
+                  : plural(doc.pageCount, 'page')
+              }
+            >
+              <Button variant="ghost" onClick={close} disabled={busy}>
+                Choose another file
               </Button>
-              <Button variant="secondary" onClick={() => rotateAllBy(90)}>
-                ⟳ Rotate all right
+              <Button variant="secondary" onClick={() => rotateAllBy(-90)} disabled={busy}>
+                <TurnLeftIcon /> All left
               </Button>
-              <Button onClick={handleApply} disabled={busy || !hasChanges}>
-                {busy ? <Spinner className="h-4 w-4" /> : null}
+              <Button variant="secondary" onClick={() => rotateAllBy(90)} disabled={busy}>
+                <TurnRightIcon /> All right
+              </Button>
+              <Button onClick={handleApply} busy={busy} disabled={busy || changed.length === 0}>
                 Apply & download
               </Button>
-            </div>
-          </div>
+            </FileBar>
+          </Toolbar>
 
-          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-            {doc.thumbs.map((thumb, i) => {
-              const delta = deltas[i] ?? 0;
-              return (
-                <li
-                  key={i}
-                  className="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm"
-                >
-                  <div className="flex aspect-[3/4] items-center justify-center overflow-hidden bg-slate-50">
-                    {thumb ? (
-                      <img
-                        src={thumb}
-                        alt={`Page ${i + 1}`}
-                        className="max-h-full max-w-full object-contain transition-transform"
-                        style={{ transform: `rotate(${delta}deg)` }}
-                      />
-                    ) : (
-                      <span className="text-xs text-slate-400">…</span>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between border-t border-slate-100 px-2 py-1">
-                    <span className="text-xs text-slate-500">
-                      {i + 1}
-                      {delta % 360 !== 0 && <span className="ml-1 text-brand-600">{delta}°</span>}
-                    </span>
-                    <span className="flex gap-1">
-                      <button
-                        type="button"
-                        onClick={() => rotateOne(i, -90)}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-                        aria-label={`Rotate page ${i + 1} left`}
-                      >
-                        ⟲
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => rotateOne(i, 90)}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-                        aria-label={`Rotate page ${i + 1} right`}
-                      >
-                        ⟳
-                      </button>
-                    </span>
-                  </div>
-                </li>
-              );
-            })}
+          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5">
+            {Array.from({ length: doc.pageCount }, (_, i) => (
+              <RotatePage
+                key={i}
+                pdf={doc.pdf}
+                index={i}
+                turned={angles[i] ?? 0}
+                disabled={busy}
+                onRotate={rotateOne}
+              />
+            ))}
           </ul>
-        </div>
+        </>
       )}
     </ToolShell>
   );

@@ -24,12 +24,12 @@ export default defineConfig({
       injectRegister: 'auto',
       includeAssets: ['favicon.svg', 'icon.svg'],
       manifest: {
-        name: 'paperless-pdf — private PDF toolkit',
+        name: 'paperless-pdf: private PDF tools',
         short_name: 'paperless-pdf',
         description:
           'A fully client-side, privacy-first PDF toolkit. No file ever leaves your browser.',
-        theme_color: '#0f766e',
-        background_color: '#f8fafc',
+        theme_color: '#f3f6f6',
+        background_color: '#f3f6f6',
         display: 'standalone',
         start_url: './',
         scope: './',
@@ -39,9 +39,9 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // Precache the app shell AND the OCR engine/data so everything —
-        // including OCR — works offline after the first load.
-        globPatterns: ['**/*.{js,css,html,svg,wasm,gz}'],
+        // Precache the app shell, the OCR engine and data, and the pdf.js fonts, so
+        // every tool works offline after the first load.
+        globPatterns: ['**/*.{js,mjs,css,html,svg,gz,woff2,bcmap,pfb,ttf}'],
         // The largest tesseract core is ~4MB; raise the per-file cache limit.
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
       },

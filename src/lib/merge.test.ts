@@ -1,5 +1,6 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFName } from 'pdf-lib';
 import { mergePdfs, type PageRef } from './merge';
 import { MAX_INPUT_BYTES, MAX_PAGE_COUNT, ResourceLimitError } from './limits';
 
@@ -59,6 +60,15 @@ describe('mergePdfs', () => {
     ];
     const merged = await mergePdfs([a], order);
     expect(await pageCount(merged)).toBe(2);
+  });
+
+  it('copies a resource shared by several pages only once', async () => {
+    const doc = await PDFDocument.create();
+    const shared = doc.context.register(doc.context.stream(new Uint8Array(50_000)));
+    for (let i = 0; i < 5; i++) doc.addPage([200, 200]).node.set(PDFName.of('Shared'), shared);
+    const merged = await mergePdfs([await doc.save()]);
+    expect(await pageCount(merged)).toBe(5);
+    expect(merged.byteLength).toBeLessThan(100_000);
   });
 
   it('throws when given no sources', async () => {

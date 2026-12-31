@@ -1,29 +1,27 @@
 import type { ReactNode } from 'react';
-import { getTool } from '../tools/registry';
-import ToolIcon from './ToolIcon';
+import { getTool, type ToolId } from '../tools/registry';
+import ToolGlyph from './ToolGlyph';
 
 interface ToolShellProps {
-  toolId: string;
+  toolId: ToolId;
+  /** Tools with a short form instead of a page grid read better in a narrow column. */
+  narrow?: boolean;
   children: ReactNode;
 }
 
 /** Consistent header (icon + title + blurb) for every tool page. */
-export default function ToolShell({ toolId, children }: ToolShellProps) {
+export default function ToolShell({ toolId, narrow = false, children }: ToolShellProps) {
   const tool = getTool(toolId);
   return (
-    <div className="space-y-6">
-      <header className="flex items-start gap-3">
-        {tool && (
-          <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-700">
-            <ToolIcon path={tool.iconPath} />
-          </span>
-        )}
+    <div className={narrow ? 'mx-auto max-w-3xl' : undefined}>
+      <header className="mb-8 flex items-center gap-4">
+        <ToolGlyph id={toolId} className="-ml-1.5 h-12 w-12 shrink-0 sm:h-14 sm:w-14" />
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">{tool?.title ?? toolId}</h1>
-          {tool?.blurb && <p className="mt-0.5 text-slate-600">{tool.blurb}</p>}
+          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">{tool.title}</h1>
+          <p className="mt-1 text-muted">{tool.blurb}</p>
         </div>
       </header>
-      {children}
+      <div className="space-y-6">{children}</div>
     </div>
   );
 }

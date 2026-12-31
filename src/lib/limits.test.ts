@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_IMAGE_BYTES,
@@ -5,6 +6,8 @@ import {
   MAX_IMAGE_PIXELS,
   MAX_INPUT_BYTES,
   MAX_PAGE_COUNT,
+  MAX_PNG_OUTPUT_BYTES,
+  MAX_RENDER_EDGE,
   MAX_RENDER_PIXELS,
   MAX_TOTAL_INPUT_BYTES,
   MAX_TOTAL_PAGES,
@@ -16,6 +19,7 @@ import {
   assertImageSize,
   assertInputSize,
   assertPageCount,
+  assertPngOutputSize,
   assertRenderSize,
   readPdfFile,
   userMessage,
@@ -98,7 +102,14 @@ describe('assertPageCount', () => {
 describe('assertRenderSize', () => {
   it('accepts a normal page and the exact pixel limit', () => {
     expect(() => assertRenderSize(612, 792)).not.toThrow();
-    expect(() => assertRenderSize(MAX_RENDER_PIXELS, 1)).not.toThrow();
+    expect(8000 * 5000).toBe(MAX_RENDER_PIXELS);
+    expect(() => assertRenderSize(8000, 5000)).not.toThrow();
+  });
+
+  it('rejects a side longer than browsers support, even with few pixels', () => {
+    expect(() => assertRenderSize(MAX_RENDER_EDGE, 1)).not.toThrow();
+    expect(() => assertRenderSize(MAX_RENDER_EDGE + 1, 1)).toThrow(ResourceLimitError);
+    expect(() => assertRenderSize(1, MAX_RENDER_EDGE + 1)).toThrow(ResourceLimitError);
   });
 
   it('rejects canvases over the pixel limit', () => {
@@ -186,5 +197,12 @@ describe('assertImagePixels', () => {
     expect(() => assertImagePixels(0, 10)).toThrow(ResourceLimitError);
     expect(() => assertImagePixels(10, -1)).toThrow(ResourceLimitError);
     expect(() => assertImagePixels(NaN, 10)).toThrow(ResourceLimitError);
+  });
+});
+
+describe('assertPngOutputSize', () => {
+  it('stops an export once its PNGs pass the combined limit', () => {
+    expect(() => assertPngOutputSize(MAX_PNG_OUTPUT_BYTES)).not.toThrow();
+    expect(() => assertPngOutputSize(MAX_PNG_OUTPUT_BYTES + 1)).toThrow(ResourceLimitError);
   });
 });
