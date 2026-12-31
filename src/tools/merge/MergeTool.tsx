@@ -51,7 +51,7 @@ export default function MergeTool() {
   const update = useCallback((next: MergePage[]) => {
     const kept = new Set(sourcesOf(next));
     for (const source of sourcesOf(pagesRef.current)) {
-      if (!kept.has(source)) source.doc.destroy();
+      if (!kept.has(source)) source.doc.loadingTask.destroy();
     }
     pagesRef.current = next;
     setPages(next);
@@ -92,7 +92,7 @@ export default function MergeTool() {
           assertCumulativePageCount(now.pages, doc.numPages);
         }
       } catch (e) {
-        doc?.destroy();
+        doc?.loadingTask.destroy();
         if (!isCurrent()) return;
         failures.push(
           e instanceof UserFacingError
@@ -104,7 +104,7 @@ export default function MergeTool() {
       }
       // Superseded while loading: this document was never added, so release it here.
       if (!isCurrent()) {
-        doc.destroy();
+        doc.loadingTask.destroy();
         return;
       }
 

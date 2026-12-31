@@ -1,7 +1,9 @@
-import * as pdfjsLib from 'pdfjs-dist';
+// The legacy build carries polyfills. The default one calls methods such as
+// Map.prototype.getOrInsertComputed that only the newest browsers have.
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 // Vite serves the worker from our own node_modules, same-origin. This keeps
 // rendering fully local — no CDN, honoring the privacy invariant.
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   MAX_PDF_IMAGE_PIXELS,
@@ -60,17 +62,15 @@ export async function loadPdf(
   const task = pdfjsLib.getDocument({
     data: bytes,
     worker: getWorker(),
-    // Keeps pdf.js from using `new Function` for PDF functions, so the app's
-    // CSP does not need 'unsafe-eval'.
-    isEvalSupported: false,
-    // The browser's decoder turns JPEGs by their EXIF tag, which a PDF viewer must
-    // ignore: photos that the PDF already places upright came out sideways.
-    isImageDecoderSupported: false,
     maxImageSize: MAX_PDF_IMAGE_PIXELS,
     // Vendored by scripts/vendor-assets.mjs. Without them, text in fonts the PDF
     // does not embed (common in Chinese and Japanese files) is not drawn at all.
     cMapUrl: absolute(`${import.meta.env.BASE_URL}pdfjs/cmaps/`),
     standardFontDataUrl: absolute(`${import.meta.env.BASE_URL}pdfjs/standard_fonts/`),
+    // The JBIG2, CCITT fax and JPEG 2000 decoders and the colour management. Without
+    // them, many scans come out blank and pdf.js only logs a warning.
+    wasmUrl: absolute(`${import.meta.env.BASE_URL}pdfjs/wasm/`),
+    iccUrl: absolute(`${import.meta.env.BASE_URL}pdfjs/iccs/`),
   });
   try {
     const doc = await task.promise;
@@ -117,10 +117,11 @@ export async function renderPageToCanvas(
     canvas.width = width;
     canvas.height = height;
 
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('renderPageToCanvas: 2D canvas context unavailable');
+    if (!canvas.getContext('2d')) {
+      throw new Error('renderPageToCanvas: 2D canvas context unavailable');
+    }
 
-    await page.render({ canvasContext: context, viewport }).promise;
+    await page.render({ canvas, viewport }).promise;
     done = true;
     return canvas;
   } finally {

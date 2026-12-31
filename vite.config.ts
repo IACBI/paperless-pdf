@@ -39,9 +39,9 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // Precache the app shell, the OCR engine and data, and the pdf.js fonts, so
-        // every tool works offline after the first load.
-        globPatterns: ['**/*.{js,mjs,css,html,svg,gz,woff2,bcmap,pfb,ttf}'],
+        // Precache the app shell, the OCR engine and data, and the pdf.js fonts and
+        // decoders, so every tool works offline after the first load.
+        globPatterns: ['**/*.{js,mjs,css,html,svg,gz,woff2,bcmap,pfb,ttf,wasm,icc}'],
         // The largest tesseract core is ~4MB; raise the per-file cache limit.
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
       },

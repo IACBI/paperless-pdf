@@ -13,7 +13,7 @@ vi.mock('./pdfjs', () => ({
 
 const { ocrToSearchablePdf } = await import('./ocr');
 
-const src = { numPages: 3, destroy: vi.fn() };
+const src = { numPages: 3, loadingTask: { destroy: vi.fn() } };
 const bytes = new Uint8Array([1]);
 
 async function fakeWorker() {
@@ -29,7 +29,7 @@ async function fakeWorker() {
 
 beforeEach(() => {
   createWorker.mockReset();
-  src.destroy.mockReset();
+  src.loadingTask.destroy.mockReset();
   loadPdf.mockResolvedValue(src);
 });
 
@@ -44,7 +44,7 @@ describe('ocrToSearchablePdf', () => {
     await expect(ocrToSearchablePdf(bytes, { lang: 'eng' })).rejects.toBeInstanceOf(
       UserFacingError,
     );
-    expect(src.destroy).toHaveBeenCalledTimes(1);
+    expect(src.loadingTask.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('tells Tesseract the real resolution so pages keep their size', async () => {
@@ -69,6 +69,6 @@ describe('ocrToSearchablePdf', () => {
     ).rejects.toThrow();
     expect(worker.recognize).toHaveBeenCalledTimes(1);
     expect(worker.terminate).toHaveBeenCalledTimes(1);
-    expect(src.destroy).toHaveBeenCalledTimes(1);
+    expect(src.loadingTask.destroy).toHaveBeenCalledTimes(1);
   });
 });

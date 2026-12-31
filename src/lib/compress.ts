@@ -57,6 +57,6 @@ export async function compressPdf(
 
     return out.save();
   } finally {
-    src.destroy();
+    src.loadingTask.destroy();
   }
 }

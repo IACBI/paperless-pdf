@@ -62,7 +62,7 @@ the app follows your system setting and uses Daylight or Midnight. Everything, i
 reordering pages, also works from the keyboard.
 
 paperless-pdf is a Progressive Web App. On your first visit a service worker saves about
-10 MB: the app, the OCR engine and its language data. After that every tool works offline. You
+11 MB: the app, the OCR engine and its language data. After that every tool works offline. You
 can also install it from the browser's install prompt.
 
 [⬆ Back to top](#top)
@@ -73,7 +73,8 @@ can also install it from the browser's install prompt.
 
 - Node.js 22.22.2 or newer in the 22 line, 24.15 or newer in the 24 line, or 26 and later. CI
   runs on Node 24.
-- To use the app: Chrome or Edge 119, Firefox 121, Safari 17.4, or anything newer.
+- To use the app: Chrome or Edge 125, Firefox 153 (the current ESR), Safari 18, or anything
+  newer. These are the oldest versions pdf.js supports.
 
 [⬆ Back to top](#top)
 
@@ -88,10 +89,11 @@ npm install      # also prepares the engine assets (postinstall)
 npm run dev      # http://localhost:5173
 ```
 
-A postinstall script copies the OCR engine and the pdf.js fonts from `node_modules` into
-`public/`, then downloads the English language data and checks it against a pinned SHA-256
-digest. If the download fails on your machine, the install still finishes with a warning, and
-OCR stays unavailable until you run `npm run vendor`. In CI the same failure fails the job.
+A postinstall script copies the OCR engine and the pdf.js fonts and image decoders from
+`node_modules` into `public/`, then downloads the English language data and checks it against a
+pinned SHA-256 digest. If the download fails on your machine, the install still finishes with
+a warning, and OCR stays unavailable until you run `npm run vendor`. In CI the same failure
+fails the job.
 
 These files live in `public/pdfjs/`, `public/tesseract/` and `public/tessdata/`, all ignored
 by git.
@@ -240,7 +242,7 @@ ayarınıza uyar ve Daylight ya da Midnight ile açılır. Sayfa sıralama dahil
 yapılabilir. Arayüz İngilizcedir.
 
 paperless-pdf bir Progressive Web App'tir (PWA). İlk ziyarette bir service worker uygulamayı, OCR
-motorunu ve dil verisini, toplam 10 MB kadar, cihazınıza kaydeder. Sonrasında bütün araçlar
+motorunu ve dil verisini, toplam 11 MB kadar, cihazınıza kaydeder. Sonrasında bütün araçlar
 çevrimdışı çalışır. Tarayıcınızın yükleme seçeneğiyle ana ekranınıza veya masaüstünüze
 ekleyebilirsiniz.
 
@@ -252,7 +254,8 @@ ekleyebilirsiniz.
 
 - Node.js: 22 serisinde 22.22.2 ve üzeri, 24 serisinde 24.15 ve üzeri ya da 26 ve sonrası. CI
   Node 24 ile çalışır.
-- Uygulamayı kullanmak için Chrome veya Edge 119, Firefox 121, Safari 17.4 ya da daha yenisi.
+- Uygulamayı kullanmak için Chrome veya Edge 125, Firefox 153 (güncel ESR), Safari 18 ya da daha
+  yenisi. pdf.js'in desteklediği en eski sürümler bunlardır.
 
 [⬆ Başa Dön](#top)
 
@@ -267,10 +270,11 @@ npm install      # motor dosyalarını da hazırlar (postinstall)
 npm run dev      # http://localhost:5173
 ```
 
-Bir postinstall betiği OCR motorunu ve pdf.js yazı tiplerini `node_modules` içinden `public/`
-klasörüne kopyalar, ardından İngilizce dil verisini indirip sabitlenmiş SHA-256 özetiyle
-karşılaştırır. Kendi makinenizde indirme başarısız olursa kurulum bir uyarıyla tamamlanır; OCR,
-`npm run vendor` komutunu çalıştırana kadar kullanılamaz. CI'da aynı hata işi durdurur.
+Bir postinstall betiği OCR motorunu, pdf.js yazı tiplerini ve görüntü çözücülerini
+`node_modules` içinden `public/` klasörüne kopyalar, ardından İngilizce dil verisini indirip
+sabitlenmiş SHA-256 özetiyle karşılaştırır. Kendi makinenizde indirme başarısız olursa kurulum
+bir uyarıyla tamamlanır; OCR, `npm run vendor` komutunu çalıştırana kadar kullanılamaz. CI'da
+aynı hata işi durdurur.
 
 Bu dosyalar `public/pdfjs/`, `public/tesseract/` ve `public/tessdata/` klasörlerinde durur ve
 git'e eklenmez.

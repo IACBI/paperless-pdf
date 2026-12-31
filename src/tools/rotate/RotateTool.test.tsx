@@ -30,7 +30,7 @@ function deferred<T>() {
 }
 
 function fakeDoc(numPages: number) {
-  return { numPages, destroy: vi.fn() };
+  return { numPages, loadingTask: { destroy: vi.fn() } };
 }
 
 function pdfFile(name: string): File {
@@ -67,7 +67,7 @@ describe('RotateTool document lifecycle', () => {
     unmount();
     await act(async () => load.resolve(doc));
 
-    expect(doc.destroy).toHaveBeenCalledTimes(1);
+    expect(doc.loadingTask.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the document open for thumbnails and releases it on unmount', async () => {
@@ -77,10 +77,10 @@ describe('RotateTool document lifecycle', () => {
     const { container, unmount } = render(<RotateTool />);
     drop(container, pdfFile('a.pdf'));
     await screen.findByText('a.pdf');
-    expect(doc.destroy).not.toHaveBeenCalled();
+    expect(doc.loadingTask.destroy).not.toHaveBeenCalled();
 
     unmount();
-    expect(doc.destroy).toHaveBeenCalledTimes(1);
+    expect(doc.loadingTask.destroy).toHaveBeenCalledTimes(1);
   });
 
   it('keeps only the latest of two overlapping loads and releases the stale one', async () => {
@@ -100,8 +100,8 @@ describe('RotateTool document lifecycle', () => {
     await screen.findByText('b.pdf');
 
     await act(async () => a.resolve(docA));
-    expect(docA.destroy).toHaveBeenCalledTimes(1);
-    expect(docB.destroy).not.toHaveBeenCalled();
+    expect(docA.loadingTask.destroy).toHaveBeenCalledTimes(1);
+    expect(docB.loadingTask.destroy).not.toHaveBeenCalled();
     expect(screen.getByText('b.pdf')).toBeInTheDocument();
     expect(screen.queryByText('a.pdf')).toBeNull();
     expect(screen.queryByText(/Opening PDF/)).toBeNull();

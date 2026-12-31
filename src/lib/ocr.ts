@@ -118,6 +118,6 @@ export async function ocrToSearchablePdf(
     return await merged.save();
   } finally {
     await worker?.terminate();
-    src.destroy();
+    src.loadingTask.destroy();
   }
 }

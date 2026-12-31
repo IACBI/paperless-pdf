@@ -59,7 +59,7 @@ src/
   index.css     Design tokens, the four themes, all keyframes.
 public/
   theme-init.js Sets the theme before first paint (the CSP forbids inline scripts).
-  pdfjs/        Vendored character maps and standard fonts for pdf.js.
+  pdfjs/        Vendored character maps, fonts, image decoders and ICC profile for pdf.js.
   tesseract/    Vendored tesseract worker.min.js + WASM core.
   tessdata/     Vendored eng.traineddata.gz + any added languages.
 ```
@@ -115,12 +115,14 @@ whose message is safe to show in the UI.
 `index.html` sets a CSP via a `<meta http-equiv>` tag: `default-src 'self'`,
 `connect-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'`,
 `worker-src 'self' blob:`, `object-src 'none'`, `form-action 'none'`. The app
-must work without `'unsafe-eval'`, which is why `loadPdf` sets
-`isEvalSupported: false`.
+must work without `'unsafe-eval'`. pdf.js 6 needs only `'wasm-unsafe-eval'`, for its
+image decoders and colour management.
 
 The pdf.js worker starts from a small `blob:` script that imports the real one
 (`startWorker` in `pdfjs.ts`). A blob worker inherits this policy; a worker loaded
-by URL would run without one, because a static host sends no CSP header.
+by URL would run without one, because a static host sends no CSP header. pdf.js can also
+draw pages in a second worker, which it loads by URL. That stays off as long as
+`GlobalWorkerOptions.rendererSrc` is not set; do not set it.
 
 New asset types (fonts, workers, wasm, language data) must stay same-origin under
 `public/` or be bundled by Vite. Do not add a CDN origin to the CSP. If a new asset
@@ -129,9 +131,9 @@ CSP edit.
 
 ## Vendored assets and pinned digests
 
-`scripts/vendor-assets.mjs` runs on postinstall. It copies the pdf.js character maps
-and standard fonts and the Tesseract engine from `node_modules` into `public/`, and
-downloads `eng.traineddata.gz` from an external
+`scripts/vendor-assets.mjs` runs on postinstall. It copies the pdf.js character maps,
+standard fonts, WebAssembly decoders and ICC profile, and the Tesseract engine, from
+`node_modules` into `public/`, and downloads `eng.traineddata.gz` from an external
 host and verifies it against a pinned SHA-256 (`TESSDATA_SHA256`) before it is
 written into `public/tessdata/`. That digest is the trust anchor, so when you change
 the traineddata file, recompute the SHA-256 from the new file and update the pin in
@@ -148,7 +150,7 @@ Use **only real, maintained APIs**. If you are unsure an API exists, add a
 | Merge / split        | `pdf-lib`      | `copyPages(src, indices)` → `addPage`                                                                                         |
 | Rotate               | `pdf-lib`      | `page.setRotation(degrees(n))`                                                                                                |
 | Images → PDF         | `pdf-lib`      | `embedJpg` / `embedPng` → `page.drawImage`                                                                                    |
-| Thumbnails / render  | `pdf.js`       | `getDocument`, `page.render({ canvasContext, viewport })`                                                                     |
+| Thumbnails / render  | `pdf.js`       | `getDocument`, `page.render({ canvas, viewport })`                                                                            |
 | PDF page → PNG       | `pdf.js`       | render to `<canvas>` → `canvas.toBlob('image/png')`                                                                           |
 | OCR → searchable PDF | `tesseract.js` | `createWorker(langs, oem, { workerPath, corePath, langPath })`; `worker.recognize(img, opts, { pdf: true })` → `res.data.pdf` |
 
@@ -158,6 +160,11 @@ it as a lower-DPI/quality JPEG, and rebuilds the PDF with `pdf-lib` `embedJpg`. 
 tradeoff: page text becomes an image (no longer selectable). The UI states this and
 suggests running OCR afterward to restore a text layer.
 
+**`pdf.js`** is imported from `pdfjs-dist/legacy/build/`. The default build has no polyfills
+and fails in all but the newest browsers. `getDocument` needs `wasmUrl` and `iccUrl`: without
+`wasmUrl`, JBIG2, CCITT and JPEG 2000 images are left out of the page and only a console
+warning says so. Close a document with `doc.loadingTask.destroy()`.
+
 **`tesseract.js` searchable PDF**: the old `getPDF` helper was removed in v4; use
 the `{ pdf: true }` recognize option, which returns PDF bytes in `res.data.pdf`.
 Per-page PDFs are merged into one document with `pdf-lib`.
@@ -166,8 +173,8 @@ Per-page PDFs are merged into one document with `pdf-lib`.
 
 Configured via `vite-plugin-pwa` in `vite.config.ts` (`registerType: 'autoUpdate'`).
 Workbox precaches the app shell, the OCR engine and language data,
-and the pdf.js fonts (`globPatterns` lists every extension; the pdf.js worker is an
-`.mjs` file) so every tool, including OCR, works offline after first load. The
+and the pdf.js fonts and decoders (`globPatterns` lists every extension; the pdf.js
+worker is an `.mjs` file) so every tool, including OCR, works offline after first load. The
 service worker is same-origin only — it must never proxy or upload anything. Icons and
 manifest live in `public/` (`icon.svg`, `favicon.svg`).
 

@@ -40,6 +40,6 @@ export async function pdfPagesToPng(
     }
     return results;
   } finally {
-    doc.destroy();
+    doc.loadingTask.destroy();
   }
 }
