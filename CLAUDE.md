@@ -38,24 +38,30 @@ conflict instead of weakening the invariant.
 
 ```
 src/
-  lib/          Pure, framework-free PDF logic. No React imports. Unit-tested.
-    limits.ts       Resource limits for untrusted input. See "Resource limits".
-    pdfjs.ts        Configured pdf.js instance (local worker), render helpers.
+  lib/          Pure, framework-free logic. No React imports. Unit-tested.
+    limits.ts       Resource limits and user-facing errors. See "Resource limits".
+    pdfLib.ts       loadForEditing(): the only way to open a PDF with pdf-lib.
+    pdfjs.ts        loadPdf() and render helpers. Owns the one pdf.js worker.
     download.ts     Uint8Array/Blob -> browser download. The only "output" path.
-    merge.ts        mergePdfs() via pdf-lib copyPages.
-    split.ts        splitByRanges() + the page-range string parser.
+    merge.ts        mergePdfs(): one copyPages call per source.
+    split.ts        splitByRanges(), extractPages() and the page-range parsers.
     rotate.ts       rotatePages() via page.setRotation(degrees()).
-    imagesToPdf.ts  embedJpg/embedPng + drawImage.
+    imagesToPdf.ts  Header checks, EXIF orientation, embedJpg/embedPng.
     pdfToPng.ts     pdf.js render page -> canvas -> PNG blob.
     compress.ts     Rasterize pipeline (see "Compress" below).
     ocr.ts          Per-page OCR -> searchable PDF, self-hosted assets.
-  workers/      Web Workers for heavy ops (compress, OCR) with progress messages.
-  components/   Reusable UI (dropzone, page grid w/ dnd, progress, privacy banner…).
+    theme.ts        Theme choice, storage and system preference.
+  components/   Reusable UI (dropzone, sortable grid, tiles, progress, theme picker…).
   tools/        registry.ts (source of truth for features) + per-tool views.
-  pages/        Home and the routed tool pages.
+    useOpenPdf.ts   The open file of a single-file tool: loading, races, cleanup.
+    useJob.ts       Runs a long task; aborts it when the user leaves the tool.
+  pages/        Home and NotFound.
+  index.css     Design tokens, the four themes, all keyframes.
 public/
-  tesseract/    Self-hosted tesseract worker.min.js + tesseract-core wasm.
-  tessdata/     eng.traineddata (bundled) + any on-demand languages.
+  theme-init.js Sets the theme before first paint (the CSP forbids inline scripts).
+  pdfjs/        Vendored character maps and standard fonts for pdf.js.
+  tesseract/    Vendored tesseract worker.min.js + WASM core.
+  tessdata/     Vendored eng.traineddata.gz + any added languages.
 ```
 
 **Separation of concerns:** all PDF manipulation lives in `src/lib/` as pure
@@ -65,7 +71,7 @@ DOM. UI components call into `lib/`. Long operations report progress via an
 
 **Threading:** rasterizing operations (compress, PDF→PNG) run on the main thread
 and `await` between pages, which yields to the event loop and keeps the UI
-responsive while progress updates. They are *not* in a Web Worker because pdf.js
+responsive while progress updates. They are _not_ in a Web Worker because pdf.js
 rendering there needs `OffscreenCanvas` plus a nested pdf.js worker, which is
 fragile across browsers. OCR is the exception: `tesseract.js` manages its own
 worker, so that heavy work is already off the main thread.
@@ -81,7 +87,7 @@ lazy chunk loads; the Suspense fallback shows only on a cold deep link.
 Input is untrusted and processed on the user's own device, so a hostile or huge
 file can exhaust memory or the canvas budget and freeze or crash the tab. All
 limits live in `src/lib/limits.ts` (MAX_INPUT_BYTES, MAX_PAGE_COUNT,
-MAX_TOTAL_*, MAX_RENDER_PIXELS, MAX_IMAGE_*) and throw `ResourceLimitError`,
+MAX_TOTAL__, MAX_RENDER_PIXELS, MAX_IMAGE__) and throw `ResourceLimitError`,
 whose message is safe to show in the UI.
 
 - **Every rasterizing path must go through `renderPageToCanvas` in
@@ -90,15 +96,18 @@ whose message is safe to show in the UI.
 - **Thumbnails go through `PageThumbnail` / `usePageThumbnail`**, which render
   lazily when scrolled into view and share one concurrency-limited queue. Do not
   render a page thumbnail directly in a component.
-- **Every PDF load is guarded.** `loadPdf` in `pdfjs.ts` checks bytes and pages
-  for pdf.js. The `lib/` pdf-lib helpers (`merge.ts`, `rotate.ts`, `split.ts`)
-  call `assertInputSize` before `PDFDocument.load` and `assertPageCount` after,
-  and merge also enforces the cumulative totals. Use `readPdfFile` in the tool
-  views for the file-size check before reading bytes.
-- **Images → PDF** (`imagesToPdf.ts`, `ImagesToPdfTool.tsx`) caps per-image bytes,
-  image count, cumulative bytes, and embedded pixel dimensions.
+- **Every PDF load is guarded.** Open with `loadPdf` (pdf.js) or `loadForEditing`
+  (pdf-lib), never with the libraries directly. Both check bytes and pages.
+  Tools that edit with pdf-lib pass `{ editable: true }` to `loadPdf`, so a
+  protected file is refused when it is opened rather than at the end. Merge also
+  enforces the cumulative totals.
+- `loadPdf` takes ownership of its bytes: pdf.js moves the buffer to the worker.
+  Tools keep the `File` and call `rereadFile` when a job starts.
+- Release every canvas with `releaseCanvas` once it has been encoded.
+- **Images → PDF** checks each image's header with `inspectImage` before anything
+  decodes it, including the preview.
 - Check limits before allocation, not after. Show `userMessage(err, fallback)`
-  in the UI so limit errors read clearly.
+  in the UI: it passes on `UserFacingError` messages and hides everything else.
 - Regression tests: `src/lib/limits.test.ts` and `tests/e2e/limits.spec.ts`.
 
 ## Content Security Policy and same-origin assets
@@ -109,14 +118,20 @@ whose message is safe to show in the UI.
 must work without `'unsafe-eval'`, which is why `loadPdf` sets
 `isEvalSupported: false`.
 
+The pdf.js worker starts from a small `blob:` script that imports the real one
+(`startWorker` in `pdfjs.ts`). A blob worker inherits this policy; a worker loaded
+by URL would run without one, because a static host sends no CSP header.
+
 New asset types (fonts, workers, wasm, language data) must stay same-origin under
 `public/` or be bundled by Vite. Do not add a CDN origin to the CSP. If a new asset
 truly needs one, that is a privacy-invariant decision to surface, not a quiet
 CSP edit.
 
-## Vendored OCR assets and pinned digests
+## Vendored assets and pinned digests
 
-`scripts/vendor-tesseract.mjs` downloads `eng.traineddata.gz` from an external
+`scripts/vendor-assets.mjs` runs on postinstall. It copies the pdf.js character maps
+and standard fonts and the Tesseract engine from `node_modules` into `public/`, and
+downloads `eng.traineddata.gz` from an external
 host and verifies it against a pinned SHA-256 (`TESSDATA_SHA256`) before it is
 written into `public/tessdata/`. That digest is the trust anchor, so when you change
 the traineddata file, recompute the SHA-256 from the new file and update the pin in
@@ -127,14 +142,14 @@ the same change. Never disable the check to make a download pass.
 Use **only real, maintained APIs**. If you are unsure an API exists, add a
 `// TODO:` with a link to the official docs rather than guessing.
 
-| Concern              | Library        | Key API (verified)                                              |
-| -------------------- | -------------- | --------------------------------------------------------------- |
-| Create/modify PDFs   | `pdf-lib`      | `PDFDocument.load/create`, `copyPages`, `addPage`, `save`       |
-| Merge / split        | `pdf-lib`      | `copyPages(src, indices)` → `addPage`                           |
-| Rotate               | `pdf-lib`      | `page.setRotation(degrees(n))`                                  |
-| Images → PDF         | `pdf-lib`      | `embedJpg` / `embedPng` → `page.drawImage`                      |
-| Thumbnails / render  | `pdf.js`       | `getDocument`, `page.render({ canvasContext, viewport })`       |
-| PDF page → PNG       | `pdf.js`       | render to `<canvas>` → `canvas.toBlob('image/png')`             |
+| Concern              | Library        | Key API (verified)                                                                                                            |
+| -------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Create/modify PDFs   | `pdf-lib`      | `PDFDocument.load/create`, `copyPages`, `addPage`, `save`                                                                     |
+| Merge / split        | `pdf-lib`      | `copyPages(src, indices)` → `addPage`                                                                                         |
+| Rotate               | `pdf-lib`      | `page.setRotation(degrees(n))`                                                                                                |
+| Images → PDF         | `pdf-lib`      | `embedJpg` / `embedPng` → `page.drawImage`                                                                                    |
+| Thumbnails / render  | `pdf.js`       | `getDocument`, `page.render({ canvasContext, viewport })`                                                                     |
+| PDF page → PNG       | `pdf.js`       | render to `<canvas>` → `canvas.toBlob('image/png')`                                                                           |
 | OCR → searchable PDF | `tesseract.js` | `createWorker(langs, oem, { workerPath, corePath, langPath })`; `worker.recognize(img, opts, { pdf: true })` → `res.data.pdf` |
 
 **`pdf-lib` cannot downsample/re-encode images** — there is no compression API.
@@ -150,25 +165,35 @@ Per-page PDFs are merged into one document with `pdf-lib`.
 ## PWA / offline
 
 Configured via `vite-plugin-pwa` in `vite.config.ts` (`registerType: 'autoUpdate'`).
-Workbox precaches the app shell plus the OCR engine and language data
-(`globPatterns` includes `wasm` and `gz`; `maximumFileSizeToCacheInBytes` is raised
-for the ~4MB core) so every tool, including OCR, works offline after first load. The
+Workbox precaches the app shell, the OCR engine and language data,
+and the pdf.js fonts (`globPatterns` lists every extension; the pdf.js worker is an
+`.mjs` file) so every tool, including OCR, works offline after first load. The
 service worker is same-origin only — it must never proxy or upload anything. Icons and
 manifest live in `public/` (`icon.svg`, `favicon.svg`).
 
 ## How to add a new tool
 
-1. Add an entry to `src/tools/registry.ts` (id, path, title, blurb, icon, status).
+1. Add an entry to `src/tools/registry.ts` (id, path, title, nav label, blurb)
+   and draw its glyph in `src/components/ToolGlyph.tsx`.
 2. Implement the core logic as a pure function in `src/lib/<tool>.ts`. Keep it
    DOM-free where possible and unit-test it.
-3. Build the page/view under `src/tools/` (or `src/pages/`) and wire its route in
-   `src/App.tsx`.
-4. For heavy work, run the logic in a Web Worker under `src/workers/`.
+3. Build the view under `src/tools/<tool>/` and add it to `VIEWS` in `src/App.tsx`.
+   Use `useOpenPdf` for a single input file and `useJob` for the work itself.
+4. For long work, take an `AbortSignal` and check it between pages.
+
+## Themes and motion
+
+- Components use the semantic tokens (`canvas`, `surface`, `ink`, `muted`, `accent`…),
+  never raw colours. Each theme is a `[data-theme]` block in `src/index.css` and an
+  entry in `THEMES` in `src/lib/theme.ts`. `theme.test.ts` checks the contrast of
+  every theme and that `public/theme-init.js` agrees with it.
+- Motion answers an action or shows progress. Nothing loops as decoration, and
+  `prefers-reduced-motion` is respected.
 
 ## How to add an OCR language
 
-1. Add its code to `LANGS` in `scripts/vendor-tesseract.mjs`, run
-   `npm run vendor:ocr`, and pin the new file's SHA-256 in `TESSDATA_SHA256`.
+1. Add its code to `LANGS` in `scripts/vendor-assets.mjs`, run
+   `npm run vendor`, and pin the new file's SHA-256 in `TESSDATA_SHA256`.
 2. Add an entry to `OCR_LANGUAGES` in `src/lib/ocrLanguages.ts`.
 
 The file is vendored into `public/tessdata/` at build time. Do **not** fetch

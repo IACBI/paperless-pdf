@@ -30,8 +30,8 @@ In scope:
 - A crafted PDF, image or language file that crashes, hangs or exhausts the memory of the tab
   beyond the limits in `src/lib/limits.ts`.
 - Cross-site scripting or injection in the app's own UI.
-- Tampering with the self-hosted OCR assets, including a way around the SHA-256 check in
-  `scripts/vendor-tesseract.mjs`.
+- Tampering with the self-hosted engine assets, including a way around the SHA-256 check in
+  `scripts/vendor-assets.mjs`.
 
 Out of scope:
 
